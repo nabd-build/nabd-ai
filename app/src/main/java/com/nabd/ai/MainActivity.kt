@@ -9,6 +9,8 @@ import android.os.Build
 import android.os.Bundle
 import android.os.Environment
 import android.provider.Settings
+import android.widget.MediaController
+import android.widget.VideoView
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.compose.animation.core.RepeatMode
@@ -84,6 +86,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextDirection
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.viewinterop.AndroidView
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
 import kotlinx.coroutines.Dispatchers
@@ -245,9 +248,88 @@ private fun App(shared: String?, onConsumeShared: () -> Unit) {
         jobs[turnId]?.cancel()
     }
 
+    fun makeVideo(clean: String) {
+        busy = true
+        turns.add(Turn(id = nextId++, kind = Kind.USER, text = clean))
+        val stageId = nextId++
+        turns.add(Turn(id = stageId, kind = Kind.STAGE, text = "كنوجد الخطة…"))
+        fun stage(line: String) {
+            val at = turns.indexOfFirst { it.id == stageId }
+            if (at >= 0) turns[at] = turns[at].copy(text = line)
+        }
+        val key = prefs.apiKey
+        val model = prefs.model
+        val groqModel = prefs.groqModel
+        scope.launch {
+            try {
+                val raw = withContext(Dispatchers.IO) {
+                    Llm.askText(key, model, groqModel, VIDEO_SYSTEM, clean, prefs) { line ->
+                        scope.launch { notice = line }
+                    }
+                }
+                val plan = VideoPlan.parse(raw)
+                if (plan == null) {
+                    val at = turns.indexOfFirst { it.id == stageId }
+                    if (at >= 0) turns.removeAt(at)
+                    turns.add(Turn(id = nextId++, kind = Kind.ERROR, text = "ما فهمتش خطة الفيديو. عاود الطلب بجملة واضحة.", retryPrompt = clean))
+                    notice = null
+                    busy = false
+                    return@launch
+                }
+                if (!Ffmpeg.supported()) {
+                    val at = turns.indexOfFirst { it.id == stageId }
+                    if (at >= 0) turns.removeAt(at)
+                    turns.add(Turn(id = nextId++, kind = Kind.ERROR, text = "الفيديو كيحتاج أندرويد 9 ولا فوق، وهاد الجهاز أقدم من هكاك.", retryPrompt = clean))
+                    notice = null
+                    busy = false
+                    return@launch
+                }
+                stage(plan.title + " · " + plan.scenes.size + " مشاهد")
+                val work = java.io.File(context.cacheDir, "video-" + System.currentTimeMillis())
+                val result = withContext(Dispatchers.IO) {
+                    VideoMaker.make(context, plan, work) { line -> scope.launch { stage(line) } }
+                }
+                val at = turns.indexOfFirst { it.id == stageId }
+                if (at >= 0) turns.removeAt(at)
+                if (result.ok) {
+                    turns.add(
+                        Turn(
+                            id = nextId++,
+                            kind = Kind.VIDEO,
+                            text = plan.title,
+                            videoPath = result.file?.absolutePath,
+                            videoUri = result.uri?.toString(),
+                            provider = "Pollinations + ffmpeg"
+                        )
+                    )
+                } else {
+                    turns.add(Turn(id = nextId++, kind = Kind.ERROR, text = result.message, retryPrompt = clean))
+                }
+                notice = null
+                busy = false
+            } catch (e: Llm.LlmException) {
+                val at = turns.indexOfFirst { it.id == stageId }
+                if (at >= 0) turns.removeAt(at)
+                notice = null
+                turns.add(Turn(id = nextId++, kind = Kind.ERROR, text = e.arabic, retryPrompt = clean))
+                busy = false
+            } catch (e: Exception) {
+                val at = turns.indexOfFirst { it.id == stageId }
+                if (at >= 0) turns.removeAt(at)
+                notice = null
+                turns.add(Turn(id = nextId++, kind = Kind.ERROR, text = "ما قدرناش نكملو الفيديو. عاود المحاولة.", retryPrompt = clean))
+                busy = false
+            }
+        }
+    }
+
     fun sendPrompt(text: String) {
         val clean = text.trim()
         if (clean.isEmpty() || busy) return
+        if (looksLikeVideoAsk(clean)) {
+            makeVideo(clean)
+            return
+        }
         busy = true
         turns.add(Turn(id = nextId++, kind = Kind.USER, text = clean))
         val history = buildHistory(turns.dropLast(1))
@@ -347,13 +429,17 @@ private fun App(shared: String?, onConsumeShared: () -> Unit) {
                     val isNewest = turn.kind == Kind.MODEL &&
                         turns.indexOfLast { it.kind == Kind.MODEL } == index
                     Column(modifier = Modifier.fillMaxWidth().padding(top = gap.dp)) {
-                        TurnRow(
-                            turn = turn,
-                            isNewest = isNewest,
-                            onRun = { id, command -> requestRun(id, command) },
-                            onStop = { id -> stopRun(id) },
-                            onRetry = { prompt -> sendPrompt(prompt) }
-                        )
+                        when (turn.kind) {
+                            Kind.STAGE -> StageRow(text = turn.text)
+                            Kind.VIDEO -> VideoRow(turn = turn)
+                            else -> TurnRow(
+                                turn = turn,
+                                isNewest = isNewest,
+                                onRun = { id, command -> requestRun(id, command) },
+                                onStop = { id -> stopRun(id) },
+                                onRetry = { prompt -> sendPrompt(prompt) }
+                            )
+                        }
                     }
                 }
                 if (busy) {
@@ -621,6 +707,7 @@ internal fun TurnRow(
     val p = LocalPalette.current
     val context = LocalContext.current
     when (turn.kind) {
+        Kind.STAGE, Kind.VIDEO -> Unit
         Kind.USER -> Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.Start
@@ -1253,3 +1340,91 @@ internal fun SettingsBody(
             
     }
 }
+
+@Composable
+private fun StageRow(text: String) {
+    val p = LocalPalette.current
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        PulsingDot(color = p.secondary)
+        Spacer(modifier = Modifier.width(10.dp))
+        Text(text = text, style = Type.caption, color = p.secondary)
+    }
+}
+
+@Composable
+private fun VideoRow(turn: Turn) {
+    val p = LocalPalette.current
+    val context = LocalContext.current
+    Column(modifier = Modifier.fillMaxWidth()) {
+        Text(text = turn.text, style = Type.body, color = p.text)
+        Spacer(modifier = Modifier.height(10.dp))
+        Surface(
+            color = p.codeSurface,
+            shape = RoundedCornerShape(14.dp),
+            border = BorderStroke(1.dp, p.outline),
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            AndroidView(
+                modifier = Modifier.fillMaxWidth().height(380.dp),
+                factory = { ctx ->
+                    VideoView(ctx).apply {
+                        val controller = MediaController(ctx)
+                        controller.setAnchorView(this)
+                        setMediaController(controller)
+                        val target = turn.videoUri?.let { Uri.parse(it) }
+                            ?: turn.videoPath?.let { Uri.fromFile(java.io.File(it)) }
+                        if (target != null) setVideoURI(target)
+                    }
+                }
+            )
+        }
+        Spacer(modifier = Modifier.height(6.dp))
+        Row {
+            TextButton(onClick = { openVideo(context, turn) }) {
+                Text("حل الفيديو", style = Type.button, color = p.accent)
+            }
+            if (turn.videoUri != null) {
+                TextButton(onClick = { shareVideo(context, turn.videoUri) }) {
+                    Text("شارك", style = Type.button, color = p.secondary)
+                }
+            }
+        }
+    }
+}
+
+private fun openVideo(context: android.content.Context, turn: Turn) {
+    try {
+        val uri = turn.videoUri?.let { Uri.parse(it) }
+            ?: turn.videoPath?.let { Uri.fromFile(java.io.File(it)) }
+        if (uri == null) return
+        val intent = Intent(Intent.ACTION_VIEW)
+            .setDataAndType(uri, "video/mp4")
+            .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        context.startActivity(intent)
+    } catch (e: Exception) {
+    }
+}
+
+private fun shareVideo(context: android.content.Context, uri: String) {
+    try {
+        val intent = Intent(Intent.ACTION_SEND)
+            .setType("video/mp4")
+            .putExtra(Intent.EXTRA_STREAM, Uri.parse(uri))
+            .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        context.startActivity(Intent.createChooser(intent, "شارك الفيديو"))
+    } catch (e: Exception) {
+    }
+}
+
+/** He asks for video in his own words; this only decides which path the message takes. */
+private fun looksLikeVideoAsk(text: String): Boolean {
+    val t = text.lowercase()
+    return t.contains("فيديو") || t.contains("ڤيديو") || t.contains("video") || t.contains("مونتاج")
+}
+
+private const val VIDEO_SYSTEM =
+    "أنت كتخطط فيديو قصير بالدارجة المغربية.\n" +
+    "جاوب غير بـ JSON، بلا أي كلام قبلو ولا من بعدو:\n" +
+    "{\"title\": \"عنوان قصير\", \"scenes\": [{\"image\": \"english image prompt\", \"narration\": \"جملة قصيرة بالدارجة\"}]}\n" +
+    "بين 3 و 6 مشاهد. image: وصف بالإنجليزية لصورة واقعية بلا أي كتابة فيها. " +
+    "narration: جملة وحدة قصيرة كتوصف المشهد. اختار التفاصيل من طلبو بلا ما تسولو."

@@ -113,7 +113,7 @@ class ScreenshotTest {
         paparazzi.snapshot {
             Frame {
                 SettingsBody(
-                    version = "1.5.1",
+                    version = "1.6",
                     toolsReady = true,
                     toolsBusy = false,
                     toolsNote = null,
