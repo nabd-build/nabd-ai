@@ -164,7 +164,7 @@ class MainActivity : ComponentActivity() {
 @Composable
 private fun App(shared: String?, onConsumeShared: () -> Unit) {
     val context = LocalContext.current
-    val prefs = remember { Prefs(context) }
+    val prefs = remember { Prefs(context).also { it.resetAutoRunOnce() } }
     val scope = rememberCoroutineScope()
     val turns = remember { mutableStateListOf<Turn>() }
     val jobs = remember { mutableMapOf<Long, Shell.Job>() }
@@ -1055,7 +1055,7 @@ private fun PulsingDot(color: Color) {
 }
 
 @Composable
-private fun InputBar(value: String, onValueChange: (String) -> Unit, busy: Boolean, onSend: () -> Unit) {
+internal fun InputBar(value: String, onValueChange: (String) -> Unit, busy: Boolean, onSend: () -> Unit) {
     val p = LocalPalette.current
     val canSend = !busy && value.isNotBlank()
 

@@ -8,7 +8,11 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.foundation.layout.ColumnScope
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalLayoutDirection
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import app.cash.paparazzi.DeviceConfig
 import app.cash.paparazzi.Paparazzi
@@ -39,9 +43,12 @@ class ScreenshotTest {
     )
 
     @Composable
-    private fun Frame(content: @Composable () -> Unit) {
+    private fun Frame(content: @Composable ColumnScope.() -> Unit) {
         val palette = DarkPalette
-        CompositionLocalProvider(LocalPalette provides palette) {
+        CompositionLocalProvider(
+            LocalPalette provides palette,
+            LocalLayoutDirection provides LayoutDirection.Rtl
+        ) {
             MaterialTheme(colorScheme = darkSchemeOf(palette)) {
                 Column(
                     modifier = Modifier
@@ -65,6 +72,8 @@ class ScreenshotTest {
                         TurnRow(turn = modelTurn, isNewest = true, onRun = { _, _ -> }, onStop = {}, onRetry = {})
                     }
                 }
+                Spacer(modifier = Modifier.weight(1f))
+                InputBar(value = "وريني شحال من مساحة باقية", onValueChange = {}, busy = false, onSend = {})
             }
         }
     }
@@ -142,7 +151,7 @@ class ScreenshotTest {
         paparazzi.snapshot {
             Frame {
                 SettingsBody(
-                    version = "1.7",
+                    version = "1.7.1",
                     toolsReady = true,
                     toolsBusy = false,
                     toolsNote = null,
