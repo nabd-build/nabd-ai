@@ -17,7 +17,8 @@ object Llm {
 
     data class Result(val explain: String, val command: String)
 
-    private const val FREE_URL = "https://text.pollinations.ai/openai"
+    /** OpenAI-compatible endpoints tried in order, no key needed. */
+    private val FREE_URLS = listOf("https://text.pollinations.ai/openai")
     private const val GEMINI_BASE = "https://generativelanguage.googleapis.com/v1beta/models/"
 
     private val SYSTEM = """
@@ -30,17 +31,37 @@ object Llm {
     """.trimIndent()
 
     fun ask(geminiKey: String, model: String, history: List<Pair<String, String>>, prompt: String): Result {
-        val raw = if (geminiKey.isBlank()) {
-            callFree(history, prompt)
-        } else {
-            callGemini(geminiKey, model, history, prompt)
+        val attempts = ArrayList<() -> String>()
+        if (geminiKey.isNotBlank()) {
+            attempts.add { callGemini(geminiKey, model, history, prompt) }
         }
-        return parse(raw)
+        for (url in FREE_URLS) {
+            attempts.add { callFree(url, history, prompt) }
+        }
+
+        var last: LlmException? = null
+        for (attempt in attempts) {
+            try {
+                return parse(attempt())
+            } catch (e: LlmException) {
+                last = e
+            } catch (e: Exception) {
+                last = LlmException("وقع مشكل غير متوقع. عاود المحاولة.")
+            }
+        }
+        val failure = last ?: LlmException("ما قدرناش نجيبو جواب. عاود المحاولة.")
+        if (geminiKey.isNotBlank()) {
+            throw LlmException(
+                "ما قدرناش نجيبو جواب من Gemini ولا من السيرفر المجاني. " + failure.arabic,
+                failure.rateLimited
+            )
+        }
+        throw failure
     }
 
     // ---------- keyless default provider ----------
 
-    private fun callFree(history: List<Pair<String, String>>, prompt: String): String {
+    private fun callFree(url: String, history: List<Pair<String, String>>, prompt: String): String {
         val messages = JSONArray()
         messages.put(JSONObject().put("role", "system").put("content", SYSTEM))
         for ((role, text) in history) {
@@ -52,7 +73,7 @@ object Llm {
             .put("model", "openai")
             .put("messages", messages)
 
-        val res = post(FREE_URL, body, null)
+        val res = post(url, body, null)
         if (res.first !in 200..299) {
             throw if (res.first == 429) {
                 LlmException(

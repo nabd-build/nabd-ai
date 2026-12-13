@@ -28,6 +28,6 @@ class Prefs(context: Context) {
         get() = apiKey.isNotBlank()
 
     companion object {
-        const val DEFAULT_MODEL = "gemini-2.0-flash"
+        const val DEFAULT_MODEL = "gemini-flash-latest"
     }
 }

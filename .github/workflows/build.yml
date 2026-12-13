@@ -35,8 +35,8 @@ jobs:
       - name: Publish release with the APK
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: v1.0
-          name: nabd-ai v1.0
+          tag_name: v1.1
+          name: nabd-ai v1.1
           body: "Debug APK, built from commit ${{ github.sha }}."
           files: nabd-ai.apk
           make_latest: true
