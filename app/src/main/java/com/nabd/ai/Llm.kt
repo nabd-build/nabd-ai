@@ -55,7 +55,10 @@ object Llm {
         The command runs under /system/bin/sh on Android with busybox tools on PATH, in the app's own process, without root.
     """.trimIndent()
 
-    private class Attempt(val label: String, val call: (List<Pair<String, String>>) -> String)
+    private class Attempt(
+        val label: String,
+        val call: (system: String, history: List<Pair<String, String>>, prompt: String) -> String
+    )
 
     fun ask(
         key: String,
@@ -73,14 +76,14 @@ object Llm {
             k.startsWith("gsk_") -> {
                 val model = resolveGroqModel(k, groqModel, cache)
                 if (model.isNotBlank()) {
-                    attempts.add(Attempt("Groq") { h -> callGroq(k, model, h, prompt) })
+                    attempts.add(Attempt("Groq") { sys, h, p -> callGroq(k, model, sys, h, p) })
                 } else {
                     Log.w(TAG, "no groq model available; using the keyless chain")
                 }
             }
             k.startsWith("AIza") -> {
                 val model = geminiModel.trim().ifBlank { cache.geminiModel().orEmpty() }
-                attempts.add(Attempt("Gemini") { h -> callGemini(k, model, h, prompt, cache) })
+                attempts.add(Attempt("Gemini") { sys, h, p -> callGemini(k, model, sys, h, p, cache) })
             }
             k.isNotEmpty() -> {
                 Log.w(TAG, "unrecognised key prefix; using the keyless chain")
@@ -89,7 +92,7 @@ object Llm {
         for (endpoint in FREE_ENDPOINTS) {
             val url = endpoint.second
             val model = endpoint.third
-            attempts.add(Attempt(endpoint.first) { h -> callOpenAi(url, model, h, prompt, null) })
+            attempts.add(Attempt(endpoint.first) { sys, h, p -> callOpenAi(url, model, sys, h, p, null) })
         }
 
         var last: LlmException? = null
@@ -103,7 +106,7 @@ object Llm {
                 try {
                     while (guard < 6) {
                         guard++
-                        val step = parse(attempt.call(thread))
+                        val step = parse(attempt.call(SYSTEM, thread, prompt))
                         if (step is Step.NeedSearch) {
                             if (searches >= 2) {
                                 thread = thread + ("user" to
@@ -163,6 +166,65 @@ object Llm {
             "السيرفرات المجانية مشغولة دابا. عاود المحاولة، ولا زيد مفتاح Gemini ولا Groq فالإعدادات كحل أخير.",
             rateLimited = true
         )
+    }
+
+    /** One plain call with a caller-supplied system prompt, same provider order and retry. */
+    fun askText(
+        key: String,
+        geminiModel: String,
+        groqModel: String,
+        system: String,
+        prompt: String,
+        cache: ModelCache,
+        onNotice: (String) -> Unit = {}
+    ): String {
+        val k = key.trim()
+        val attempts = ArrayList<Attempt>()
+        when {
+            k.startsWith("gsk_") -> {
+                val model = resolveGroqModel(k, groqModel, cache)
+                if (model.isNotBlank()) {
+                    attempts.add(Attempt("Groq") { sys, h, p -> callGroq(k, model, sys, h, p) })
+                }
+            }
+            k.startsWith("AIza") -> {
+                val model = geminiModel.trim().ifBlank { cache.geminiModel().orEmpty() }
+                attempts.add(Attempt("Gemini") { sys, h, p -> callGemini(k, model, sys, h, p, cache) })
+            }
+        }
+        for (endpoint in FREE_ENDPOINTS) {
+            val url = endpoint.second
+            val model = endpoint.third
+            attempts.add(Attempt(endpoint.first) { sys, h, p -> callOpenAi(url, model, sys, h, p, null) })
+        }
+
+        var last: LlmException? = null
+        for (attempt in attempts) {
+            var retried = false
+            while (true) {
+                try {
+                    return attempt.call(system, emptyList(), prompt)
+                } catch (e: LlmException) {
+                    Log.w(TAG, attempt.label + " failed (text)")
+                    if (e.rateLimited && !retried) {
+                        retried = true
+                        val wait = if (attempt.label == "OVH") 25 else 20
+                        onNotice("السيرفر مشغول. كنتسنى " + wait + " ثانية وعاود نجرب…")
+                        try {
+                            Thread.sleep(wait * 1000L)
+                        } catch (interrupted: InterruptedException) {
+                        }
+                        continue
+                    }
+                    last = e
+                    break
+                } catch (e: Exception) {
+                    last = LlmException("وقع مشكل غير متوقع. عاود المحاولة.")
+                    break
+                }
+            }
+        }
+        throw last ?: LlmException("ما قدرناش نجيبو جواب. عاود المحاولة.")
     }
 
     // ---------- model discovery, so a retired id never breaks the app ----------
@@ -253,18 +315,24 @@ object Llm {
 
     // ---------- OpenAI-compatible providers ----------
 
-    private fun callGroq(key: String, model: String, history: List<Pair<String, String>>, prompt: String): String =
-        callOpenAi(GROQ_URL, model, history, prompt, "Bearer " + key)
+    private fun callGroq(
+        key: String,
+        model: String,
+        system: String,
+        history: List<Pair<String, String>>,
+        prompt: String
+    ): String = callOpenAi(GROQ_URL, model, system, history, prompt, "Bearer " + key)
 
     private fun callOpenAi(
         url: String,
         model: String,
+        system: String,
         history: List<Pair<String, String>>,
         prompt: String,
         authorization: String?
     ): String {
         val messages = JSONArray()
-        messages.put(JSONObject().put("role", "system").put("content", SYSTEM))
+        messages.put(JSONObject().put("role", "system").put("content", system))
         for ((role, text) in history) {
             messages.put(JSONObject().put("role", if (role == "model") "assistant" else "user").put("content", text))
         }
@@ -308,6 +376,7 @@ object Llm {
     private fun callGemini(
         key: String,
         model: String,
+        system: String,
         history: List<Pair<String, String>>,
         prompt: String,
         cache: ModelCache
@@ -327,7 +396,7 @@ object Llm {
         )
 
         val body = JSONObject()
-            .put("systemInstruction", JSONObject().put("parts", JSONArray().put(JSONObject().put("text", SYSTEM))))
+            .put("systemInstruction", JSONObject().put("parts", JSONArray().put(JSONObject().put("text", system))))
             .put("contents", contents)
             .put("generationConfig", JSONObject().put("temperature", 0.2).put("responseMimeType", "application/json"))
 
@@ -342,7 +411,7 @@ object Llm {
                 if (found != null && found != name) {
                     cache.saveGeminiModel(found)
                     Log.i(TAG, "discovered gemini model " + found)
-                    return callGemini(key, found, history, prompt, cache)
+                    return callGemini(key, found, system, history, prompt, cache)
                 }
             }
             val msg = when (res.first) {

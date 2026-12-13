@@ -376,7 +376,18 @@ private fun App(shared: String?, onConsumeShared: () -> Unit) {
 
     if (showSettings) {
         SettingsDialog(
-            prefs = prefs,
+            initialKey = prefs.apiKey,
+            initialGeminiModel = prefs.model,
+            initialGroqModel = prefs.groqModel,
+            initialAutoRun = prefs.autoRun,
+            initialConfirmDestructive = prefs.confirmDestructive,
+            onSave = { k, gm, gr, au, cf ->
+                prefs.apiKey = k
+                prefs.model = gm
+                prefs.groqModel = gr
+                prefs.autoRun = au
+                prefs.confirmDestructive = cf
+            },
             version = remember {
                 runCatching {
                     context.packageManager.getPackageInfo(context.packageName, 0).versionName
@@ -515,7 +526,7 @@ private fun buildHistory(turns: List<Turn>): List<Pair<String, String>> {
 }
 
 @Composable
-private fun TopBar(scrolled: Boolean, onSettings: () -> Unit) {
+internal fun TopBar(scrolled: Boolean, onSettings: () -> Unit) {
     val p = LocalPalette.current
     Column(modifier = Modifier.fillMaxWidth()) {
         Box(modifier = Modifier.fillMaxWidth().height(64.dp)) {
@@ -539,7 +550,7 @@ private fun TopBar(scrolled: Boolean, onSettings: () -> Unit) {
 }
 
 @Composable
-private fun StatusStrip(toolsReady: Boolean, allFiles: Boolean) {
+internal fun StatusStrip(toolsReady: Boolean, allFiles: Boolean) {
     val p = LocalPalette.current
     Row(
         modifier = Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, bottom = 4.dp),
@@ -560,7 +571,7 @@ private fun StatusStrip(toolsReady: Boolean, allFiles: Boolean) {
 }
 
 @Composable
-private fun EmptyState(onPick: (String) -> Unit) {
+internal fun EmptyState(onPick: (String) -> Unit) {
     val p = LocalPalette.current
     Column(modifier = Modifier.fillMaxWidth().padding(top = 24.dp)) {
         Text(
@@ -600,7 +611,7 @@ private fun copyRaw(context: android.content.Context, text: String) {
 
 @OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
 @Composable
-private fun TurnRow(
+internal fun TurnRow(
     turn: Turn,
     isNewest: Boolean,
     onRun: (Long, String) -> Unit,
@@ -740,7 +751,7 @@ private fun SearchRow(turn: Turn) {
 }
 
 @Composable
-private fun CommandModule(
+internal fun CommandModule(
     turn: Turn,
     command: String,
     onRun: (Long, String) -> Unit,
@@ -749,9 +760,41 @@ private fun CommandModule(
     val p = LocalPalette.current
     val dark = isSystemInDarkTheme()
     val clipboard = LocalClipboardManager.current
-    var expanded by remember(turn.id) { mutableStateOf(false) }
     val output = turn.output
     val failed = turn.exitCode != null && turn.exitCode != 0
+    var expanded by remember(turn.id) { mutableStateOf(false) }
+    LaunchedEffect(failed) { if (failed) expanded = true }
+
+    if (!expanded) {
+        val status = when {
+            turn.running -> "كيتنفذ..."
+            turn.exitCode == null -> "جاهز"
+            failed -> "ما خدمش · " + turn.exitCode
+            else -> "تم"
+        }
+        Surface(
+            color = p.codeSurface,
+            shape = RoundedCornerShape(12.dp),
+            border = if (dark) null else BorderStroke(1.dp, p.outline),
+            modifier = Modifier.fillMaxWidth().clickable { expanded = true }
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth().height(40.dp).padding(horizontal = 12.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text("الأمر", style = Type.caption, color = p.secondary)
+                Text(" · ", style = Type.caption, color = p.secondary)
+                Text(
+                    text = status,
+                    style = Type.caption,
+                    color = if (failed) p.error else p.secondary
+                )
+                Spacer(modifier = Modifier.weight(1f))
+                Text("▾", style = Type.caption, color = p.secondary)
+            }
+        }
+        return
+    }
 
     Surface(
         color = p.codeSurface,
@@ -780,6 +823,13 @@ private fun CommandModule(
                     modifier = Modifier.height(32.dp)
                 ) {
                     Text("نسخ", style = Type.caption, color = p.secondary)
+                }
+                TextButton(
+                    onClick = { expanded = false },
+                    contentPadding = PaddingValues(horizontal = 8.dp),
+                    modifier = Modifier.height(32.dp)
+                ) {
+                    Text("▴", style = Type.caption, color = p.secondary)
                 }
             }
 
@@ -873,7 +923,7 @@ private fun CommandModule(
 }
 
 @Composable
-private fun LoadingRow(slow: Boolean, notice: String?) {
+internal fun LoadingRow(slow: Boolean, notice: String?) {
     val p = LocalPalette.current
     Row(verticalAlignment = Alignment.CenterVertically) {
         PulsingDot(color = p.secondary)
@@ -991,8 +1041,13 @@ private fun ConfirmDialog(command: String, onConfirm: () -> Unit, onDismiss: () 
 }
 
 @Composable
-private fun SettingsDialog(
-    prefs: Prefs,
+internal fun SettingsDialog(
+    initialKey: String,
+    initialGeminiModel: String,
+    initialGroqModel: String,
+    initialAutoRun: Boolean,
+    initialConfirmDestructive: Boolean,
+    onSave: (String, String, String, Boolean, Boolean) -> Unit,
     version: String,
     toolsReady: Boolean,
     toolsBusy: Boolean,
@@ -1004,12 +1059,12 @@ private fun SettingsDialog(
     onSaved: () -> Unit
 ) {
     val p = LocalPalette.current
-    var key by remember { mutableStateOf(prefs.apiKey) }
+    var key by remember { mutableStateOf(initialKey) }
     var showKey by remember { mutableStateOf(false) }
-    var geminiModel by remember { mutableStateOf(prefs.model) }
-    var groqModel by remember { mutableStateOf(prefs.groqModel) }
-    var auto by remember { mutableStateOf(prefs.autoRun) }
-    var confirm by remember { mutableStateOf(prefs.confirmDestructive) }
+    var geminiModel by remember { mutableStateOf(initialGeminiModel) }
+    var groqModel by remember { mutableStateOf(initialGroqModel) }
+    var auto by remember { mutableStateOf(initialAutoRun) }
+    var confirm by remember { mutableStateOf(initialConfirmDestructive) }
     val trimmed = key.trim()
     val isGroq = trimmed.startsWith("gsk_")
     val isGemini = trimmed.startsWith("AIza")
@@ -1025,13 +1080,71 @@ private fun SettingsDialog(
         onDismissRequest = onDismiss,
         title = { Text("الإعدادات", style = Type.topBar, color = p.text) },
         text = {
-            Column(modifier = Modifier.verticalScroll(rememberScrollState())) {
+            SettingsBody(
+                version = version,
+                toolsReady = toolsReady,
+                toolsBusy = toolsBusy,
+                toolsNote = toolsNote,
+                allFiles = allFiles,
+                onInstallTools = onInstallTools,
+                onOpenAllFiles = onOpenAllFiles,
+                key = key,
+                onKey = { key = it },
+                showKey = showKey,
+                onToggleShowKey = { showKey = !showKey },
+                isGroq = isGroq,
+                keyHelper = keyHelper,
+                model = if (isGroq) groqModel else geminiModel,
+                onModel = { if (isGroq) groqModel = it else geminiModel = it },
+                auto = auto,
+                onAuto = { auto = it },
+                confirm = confirm,
+                onConfirm = { confirm = it }
+            )
+        },
+        confirmButton = {
+            TextButton(onClick = {
+                onSave(key.trim(), geminiModel.trim(), groqModel.trim(), auto, confirm)
+                onSaved()
+                onDismiss()
+            }) { Text("حفظ", style = Type.button, color = p.accent) }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) { Text("إلغاء", style = Type.button, color = p.secondary) }
+        }
+    )
+}
+
+@Composable
+internal fun SettingsBody(
+    version: String,
+    toolsReady: Boolean,
+    toolsBusy: Boolean,
+    toolsNote: String?,
+    allFiles: Boolean,
+    onInstallTools: () -> Unit,
+    onOpenAllFiles: () -> Unit,
+    key: String,
+    onKey: (String) -> Unit,
+    showKey: Boolean,
+    onToggleShowKey: () -> Unit,
+    isGroq: Boolean,
+    keyHelper: String,
+    model: String,
+    onModel: (String) -> Unit,
+    auto: Boolean,
+    onAuto: (Boolean) -> Unit,
+    confirm: Boolean,
+    onConfirm: (Boolean) -> Unit
+) {
+    val p = LocalPalette.current
+    Column(modifier = Modifier.verticalScroll(rememberScrollState())) {
 
                 Text("الموديل", style = Type.topBar, color = p.text)
                 Spacer(modifier = Modifier.height(6.dp))
                 OutlinedTextField(
-                    value = if (isGroq) groqModel else geminiModel,
-                    onValueChange = { if (isGroq) groqModel = it else geminiModel = it },
+                    value = model,
+                    onValueChange = onModel,
                     label = { Text(if (isGroq) "موديل Groq" else "موديل Gemini", style = Type.caption) },
                     textStyle = Type.body,
                     singleLine = true,
@@ -1052,14 +1165,14 @@ private fun SettingsDialog(
                 Spacer(modifier = Modifier.height(6.dp))
                 OutlinedTextField(
                     value = key,
-                    onValueChange = { key = it },
+                    onValueChange = onKey,
                     label = { Text("مفتاح API (اختياري)", style = Type.caption) },
                     textStyle = Type.body,
                     singleLine = true,
                     visualTransformation = if (showKey) VisualTransformation.None else PasswordVisualTransformation(),
                     trailingIcon = {
                         TextButton(
-                            onClick = { showKey = !showKey },
+                            onClick = onToggleShowKey,
                             contentPadding = PaddingValues(horizontal = 8.dp)
                         ) {
                             Text(if (showKey) "خبي" else "وري", style = Type.caption, color = p.accent)
@@ -1074,7 +1187,7 @@ private fun SettingsDialog(
                 Spacer(modifier = Modifier.height(6.dp))
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Text("التشغيل التلقائي", style = Type.body, color = p.text, modifier = Modifier.weight(1f))
-                    Switch(checked = auto, onCheckedChange = { auto = it })
+                    Switch(checked = auto, onCheckedChange = onAuto)
                 }
                 Text(
                     "إلا كان مفتوح، الأمر كيتنفذ بوحدو من بعد ما يجي.",
@@ -1084,7 +1197,7 @@ private fun SettingsDialog(
                 Spacer(modifier = Modifier.height(8.dp))
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Text("سولني قبل ما نمسح ولا نبدل", style = Type.body, color = p.text, modifier = Modifier.weight(1f))
-                    Switch(checked = confirm, onCheckedChange = { confirm = it })
+                    Switch(checked = confirm, onCheckedChange = onConfirm)
                 }
                 Text(
                     "غير الأوامر اللي كتمسح ولا كتبدل ملفات، حتى إلا كان التشغيل التلقائي مفتوح.",
@@ -1097,7 +1210,7 @@ private fun SettingsDialog(
                 Text(
                     when {
                         toolsBusy -> "كيتحمل…"
-                        toolsReady -> "busybox " + Tools.VERSION + " مثبتة وكيتزاد لـ PATH ديال كل أمر."
+                        toolsReady -> isolateTechnical("busybox " + Tools.VERSION) + " مثبتة وكيتزاد لـ PATH ديال كل أمر."
                         else -> "ماشي مثبتة. الأوامر غادي تخدم غير بأدوات النظام."
                     },
                     style = Type.caption,
@@ -1138,21 +1251,6 @@ private fun SettingsDialog(
 
                 Spacer(modifier = Modifier.height(18.dp))
                 Text("الإصدار " + version, style = Type.caption, color = p.secondary)
-            }
-        },
-        confirmButton = {
-            TextButton(onClick = {
-                prefs.apiKey = key.trim()
-                prefs.model = geminiModel.trim()
-                prefs.groqModel = groqModel.trim()
-                prefs.autoRun = auto
-                prefs.confirmDestructive = confirm
-                onSaved()
-                onDismiss()
-            }) { Text("حفظ", style = Type.button, color = p.accent) }
-        },
-        dismissButton = {
-            TextButton(onClick = onDismiss) { Text("إلغاء", style = Type.button, color = p.secondary) }
-        }
-    )
+            
+    }
 }
