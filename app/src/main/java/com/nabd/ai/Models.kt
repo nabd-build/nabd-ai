@@ -10,5 +10,6 @@ data class Turn(
     val command: String? = null,
     val output: String? = null,
     val running: Boolean = false,
+    val exitCode: Int? = null,
     val retryPrompt: String? = null
 )
