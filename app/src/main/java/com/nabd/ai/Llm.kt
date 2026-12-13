@@ -19,6 +19,11 @@ object Llm {
 
     data class Result(val explain: String, val command: String?, val provider: String)
 
+    sealed class Step {
+        data class Answer(val explain: String, val command: String?) : Step()
+        data class NeedSearch(val query: String) : Step()
+    }
+
     private const val TAG = "nabd-llm"
     private const val GROQ_URL = "https://api.groq.com/openai/v1/chat/completions"
     private const val GROQ_MODELS_URL = "https://api.groq.com/openai/v1/models"
@@ -39,7 +44,7 @@ object Llm {
         explain is always one short sentence in Moroccan Darija using Arabic letters.
     """.trimIndent()
 
-    private class Attempt(val label: String, val call: () -> String)
+    private class Attempt(val label: String, val call: (List<Pair<String, String>>) -> String)
 
     fun ask(
         key: String,
@@ -47,7 +52,9 @@ object Llm {
         groqModel: String,
         history: List<Pair<String, String>>,
         prompt: String,
-        cache: ModelCache
+        cache: ModelCache,
+        onSearch: (String) -> Search.Result,
+        onNotice: (String) -> Unit = {}
     ): Result {
         val k = key.trim()
         val attempts = ArrayList<Attempt>()
@@ -55,14 +62,14 @@ object Llm {
             k.startsWith("gsk_") -> {
                 val model = resolveGroqModel(k, groqModel, cache)
                 if (model.isNotBlank()) {
-                    attempts.add(Attempt("Groq") { callGroq(k, model, history, prompt) })
+                    attempts.add(Attempt("Groq") { h -> callGroq(k, model, h, prompt) })
                 } else {
                     Log.w(TAG, "no groq model available; using the keyless chain")
                 }
             }
             k.startsWith("AIza") -> {
                 val model = geminiModel.trim().ifBlank { cache.geminiModel().orEmpty() }
-                attempts.add(Attempt("Gemini") { callGemini(k, model, history, prompt, cache) })
+                attempts.add(Attempt("Gemini") { h -> callGemini(k, model, h, prompt, cache) })
             }
             k.isNotEmpty() -> {
                 Log.w(TAG, "unrecognised key prefix; using the keyless chain")
@@ -71,27 +78,75 @@ object Llm {
         for (endpoint in FREE_ENDPOINTS) {
             val url = endpoint.second
             val model = endpoint.third
-            attempts.add(Attempt(endpoint.first) { callOpenAi(url, model, history, prompt, null) })
+            attempts.add(Attempt(endpoint.first) { h -> callOpenAi(url, model, h, prompt, null) })
         }
 
         var last: LlmException? = null
+        var lastLabel: String? = null
         for (attempt in attempts) {
-            try {
-                return parse(attempt.call(), attempt.label)
-            } catch (e: LlmException) {
-                Log.w(TAG, attempt.label + " failed")
-                last = e
-            } catch (e: Exception) {
-                Log.w(TAG, attempt.label + " threw " + (e.message ?: ""))
-                last = LlmException("وقع مشكل غير متوقع. عاود المحاولة.")
+            var retried = false
+            while (true) {
+                var thread = history
+                var searches = 0
+                var guard = 0
+                try {
+                    while (guard < 6) {
+                        guard++
+                        val step = parse(attempt.call(thread))
+                        if (step is Step.NeedSearch) {
+                            if (searches >= 2) {
+                                thread = thread + ("user" to
+                                    "ما بقاتش عندك بحوث فهاد الدور. جاوب دابا بـ JSON فيه command ولا explain، بلا search.")
+                                continue
+                            }
+                            searches++
+                            val found = onSearch(step.query)
+                            val body = if (found.error != null) {
+                                "البحث فشل (" + found.error + "). جاوب بلا بحث."
+                            } else {
+                                found.items.joinToString("\n") {
+                                    "- " + it.title + "\n  " + it.url + "\n  " + it.snippet
+                                }
+                            }
+                            thread = thread + ("user" to
+                                ("نتائج البحث عن \"" + step.query + "\":\n" + body +
+                                    "\nدابا عطيني command ولا explain فـ JSON بلا search."))
+                            continue
+                        }
+                        val answer = step as Step.Answer
+                        return Result(answer.explain, answer.command, attempt.label)
+                    }
+                    last = LlmException("الموديل ما وصلش لجواب. عاود المحاولة.")
+                    lastLabel = attempt.label
+                    Log.w(TAG, attempt.label + " used up its search budget without answering")
+                    break
+                } catch (e: LlmException) {
+                    Log.w(TAG, attempt.label + " failed")
+                    if (e.rateLimited && !retried) {
+                        retried = true
+                        val wait = if (attempt.label == "OVH") 25 else 20
+                        onNotice("السيرفر مشغول. كنتسنى " + wait + " ثانية وعاود نجرب…")
+                        try {
+                            Thread.sleep(wait * 1000L)
+                        } catch (interrupted: InterruptedException) {
+                        }
+                        continue
+                    }
+                    last = e
+                    lastLabel = attempt.label
+                    break
+                } catch (e: Exception) {
+                    Log.w(TAG, attempt.label + " threw " + (e.message ?: ""))
+                    last = LlmException("وقع مشكل غير متوقع. عاود المحاولة.")
+                    lastLabel = attempt.label
+                    break
+                }
             }
         }
-        val failure = last ?: LlmException("ما قدرناش نجيبو جواب. عاود المحاولة.")
         if (k.isNotEmpty()) {
-            throw LlmException(
-                "ما قدرناش نجيبو جواب من المفتاح ديالك ولا من السيرفرات المجانية. " + failure.arabic,
-                failure.rateLimited
-            )
+            val label = lastLabel ?: if (k.startsWith("gsk_")) "Groq" else "Gemini"
+            val reason = last?.arabic ?: "ما لقيناش موديل صالح للمفتاح ديالك."
+            throw LlmException("المفتاح ديالك ما خدمش مع " + label + ". " + reason, false)
         }
         throw LlmException(
             "السيرفرات المجانية مشغولة دابا. عاود المحاولة، ولا زيد مفتاح Gemini ولا Groq فالإعدادات كحل أخير.",
@@ -211,14 +266,12 @@ object Llm {
         val res = post(url, body, headers)
         if (res.first !in 200..299) {
             Log.w(TAG, "HTTP " + res.first + " from " + url)
-            throw LlmException(
-                if (res.first == 429) {
-                    "السيرفر مشغول دابا (طلبات كثيرة). عاود المحاولة من بعد شوية."
-                } else {
-                    "السيرفر ما جاوبش مزيان. عاود المحاولة."
-                },
-                rateLimited = true
-            )
+            val message = when {
+                res.first == 401 || res.first == 403 -> "المفتاح ما تقبلش."
+                res.first == 429 || res.first == 402 -> "السيرفر مشغول دابا (طلبات كثيرة)."
+                else -> "السيرفر ما جاوبش مزيان."
+            }
+            throw LlmException(message, rateLimited = res.first == 429 || res.first == 402)
         }
         val root = try {
             JSONObject(res.second)
@@ -355,7 +408,7 @@ object Llm {
         }
     }
 
-    private fun parse(raw: String, provider: String): Result {
+    private fun parse(raw: String): Step {
         var text = raw.trim()
         if (text.startsWith("```")) {
             text = text.removePrefix("```json").removePrefix("```").trim()
@@ -371,11 +424,13 @@ object Llm {
         } catch (e: Exception) {
             throw LlmException("الموديل رجع شي حاجة ما كانتش مفهومة. عاود المحاولة.")
         }
+        val query = obj.optString("search", "").trim()
+        if (query.isNotEmpty()) return Step.NeedSearch(query)
         val command = obj.optString("command", "").trim().ifEmpty { null }
         val explain = obj.optString("explain", "").trim()
         if (command == null && explain.isEmpty()) {
             throw LlmException("الموديل ما رجعش جواب مفهوم. عاود المحاولة.")
         }
-        return Result(explain, command, provider)
+        return Step.Answer(explain, command)
     }
 }

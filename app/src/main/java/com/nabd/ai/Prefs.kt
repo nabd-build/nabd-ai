@@ -24,6 +24,12 @@ class Prefs(context: Context) : ModelCache {
             sp.edit().putString("gemini_model", value).apply()
         }
 
+    var confirmDestructive: Boolean
+        get() = sp.getBoolean("confirm_destructive", true)
+        set(value) {
+            sp.edit().putBoolean("confirm_destructive", value).apply()
+        }
+
     var groqModel: String
         get() = sp.getString("groq_model", "").orEmpty()
         set(value) {

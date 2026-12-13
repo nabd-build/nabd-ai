@@ -1,6 +1,14 @@
 package com.nabd.ai
 
+import android.Manifest
+import android.app.Activity
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.net.Uri
+import android.os.Build
 import android.os.Bundle
+import android.os.Environment
+import android.provider.Settings
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.compose.animation.core.RepeatMode
@@ -67,14 +75,15 @@ import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.text.AnnotatedString
-import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextDirection
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.core.content.ContextCompat
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -83,29 +92,41 @@ import kotlinx.coroutines.withContext
 private val SAMPLES = listOf(
     "وريني الملفات اللي فالمجلد الحالي",
     "شحال من مساحة باقية فالتليفون",
-    "شكون أنا فهاد الجهاز"
+    "قلب ليا على آخر نسخة ديال busybox"
 )
 
-/** Commands with nothing but a plain word and simple arguments can run on one tap. */
-private val READ_ONLY = setOf(
-    "ls", "df", "date", "getprop", "pwd", "whoami", "id", "uname",
-    "cat", "du", "free", "uptime", "ps", "wc", "head", "tail", "stat"
+/** Commands that delete, overwrite or change the device. Everything else runs straight. */
+private val DESTRUCTIVE = listOf(
+    "rm ", "rmdir", "mv ", "dd ", "truncate", "shred", "mkfs", ">",
+    "uninstall", "reboot", "shutdown", "killall", "pkill", "format "
 )
 
-private val SPECIAL = listOf(";", "|", "&", ">", "<", "$", "(", ")", "\n", "`")
-
-private fun needsConfirm(command: String): Boolean {
-    val cmd = command.trim()
-    if (cmd.isEmpty()) return true
-    if (SPECIAL.any { cmd.contains(it) }) return true
-    val first = cmd.split(Regex("\\s+")).firstOrNull()?.substringAfterLast('/') ?: return true
-    return first !in READ_ONLY
+private fun looksDestructive(command: String): Boolean {
+    val padded = " " + command.replace("\n", " ; ") + " "
+    if (DESTRUCTIVE.any { padded.contains(it) }) return true
+    val first = command.trim().split(Regex("\\s+")).firstOrNull()?.substringAfterLast('/') ?: return false
+    return first == "rm" || first == "mv" || first == "dd"
 }
 
 private val ARABIC_RUN = Regex("[\u0600-\u06FF\u0750-\u077F]+")
 
 /** Display only: a left-to-right mark after Arabic arguments so they do not visually swap. */
 private fun forDisplay(command: String): String = ARABIC_RUN.replace(command) { it.value + "\u200E" }
+
+private val TECHNICAL = Regex("([A-Za-z0-9_./:~-]{2,})")
+
+/** Display only: wraps Latin spans in FSI/PDI so punctuation does not jump inside Darija. */
+private fun isolateTechnical(text: String): String = TECHNICAL.replace(text) { "\u2068" + it.value + "\u2069" }
+
+private fun hasAllFiles(context: android.content.Context): Boolean {
+    return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+        Environment.isExternalStorageManager()
+    } else {
+        ContextCompat.checkSelfPermission(
+            context, Manifest.permission.WRITE_EXTERNAL_STORAGE
+        ) == PackageManager.PERMISSION_GRANTED
+    }
+}
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -140,13 +161,43 @@ private fun App() {
     var autoRun by remember { mutableStateOf(prefs.autoRun) }
     var nextId by remember { mutableStateOf(1L) }
 
+    var toolsReady by remember { mutableStateOf(Tools.isInstalled(context)) }
+    var toolsBusy by remember { mutableStateOf(false) }
+    var toolsNote by remember { mutableStateOf<String?>(null) }
+    var notice by remember { mutableStateOf<String?>(null) }
+    var allFiles by remember { mutableStateOf(hasAllFiles(context)) }
+
+    fun installTools() {
+        if (toolsBusy) return
+        toolsBusy = true
+        scope.launch {
+            val result = withContext(Dispatchers.IO) { Tools.install(context) }
+            toolsBusy = false
+            toolsReady = Tools.isInstalled(context)
+            toolsNote = result.message
+        }
+    }
+
+    LaunchedEffect(Unit) {
+        if (!Tools.isInstalled(context)) installTools()
+    }
+    LaunchedEffect(Unit) {
+        while (true) {
+            allFiles = hasAllFiles(context)
+            delay(1500)
+        }
+    }
+
+    fun pathPrefix(): String? = if (Tools.isInstalled(context)) Tools.dir(context).absolutePath else null
+
     fun runNow(turnId: Long, command: String) {
         val index = turns.indexOfFirst { it.id == turnId }
         if (index < 0 || turns[index].running) return
         turns[index] = turns[index].copy(running = true, output = "", exitCode = null)
+        val prefix = pathPrefix()
         scope.launch {
             val result = withContext(Dispatchers.IO) {
-                Shell.run(command) { job -> jobs[turnId] = job }
+                Shell.run(command, pathPrefix = prefix) { job -> jobs[turnId] = job }
             }
             jobs.remove(turnId)
             val now = turns.indexOfFirst { it.id == turnId }
@@ -154,17 +205,13 @@ private fun App() {
                 var body = result.text
                 if (result.truncated) body = body + "\n… (الناتج طويل، تقص)"
                 if (body.isBlank()) body = "(ما كان حتى ناتج)"
-                turns[now] = turns[now].copy(
-                    running = false,
-                    output = body,
-                    exitCode = result.exit
-                )
+                turns[now] = turns[now].copy(running = false, output = body, exitCode = result.exit)
             }
         }
     }
 
     fun requestRun(turnId: Long, command: String) {
-        if (needsConfirm(command)) {
+        if (prefs.confirmDestructive && looksDestructive(command)) {
             pending = turnId to command
         } else {
             runNow(turnId, command)
@@ -186,8 +233,23 @@ private fun App() {
         val groqModel = prefs.groqModel
         val auto = prefs.autoRun
         scope.launch {
+            val searches = ArrayList<Pair<String, List<Search.Item>>>()
             try {
-                val result = withContext(Dispatchers.IO) { Llm.ask(key, model, groqModel, history, clean, prefs) }
+                val result = withContext(Dispatchers.IO) {
+                    Llm.ask(key, model, groqModel, history, clean, prefs,
+                        onSearch = { query ->
+                            val found = Search.search(query)
+                            synchronized(searches) { searches.add(query to found.items) }
+                            found
+                        },
+                        onNotice = { line ->
+                            scope.launch { notice = line }
+                        }
+                    )
+                }
+                for ((query, items) in searches) {
+                    turns.add(Turn(id = nextId++, kind = Kind.SEARCH, text = query, items = items))
+                }
                 val id = nextId++
                 turns.add(
                     Turn(
@@ -199,10 +261,15 @@ private fun App() {
                         provider = result.provider
                     )
                 )
+                notice = null
                 busy = false
                 val command = result.command
                 if (auto && command != null) requestRun(id, command)
             } catch (e: Llm.LlmException) {
+                for ((query, items) in searches) {
+                    turns.add(Turn(id = nextId++, kind = Kind.SEARCH, text = query, items = items))
+                }
+                notice = null
                 turns.add(Turn(id = nextId++, kind = Kind.ERROR, text = e.arabic, retryPrompt = clean))
                 busy = false
             } catch (e: Exception) {
@@ -214,6 +281,7 @@ private fun App() {
                         retryPrompt = clean
                     )
                 )
+                notice = null
                 busy = false
             }
         }
@@ -238,6 +306,7 @@ private fun App() {
     CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Rtl) {
         Column(modifier = Modifier.fillMaxSize().background(palette.background).imePadding()) {
             TopBar(scrolled = scrolled, onSettings = { showSettings = true })
+            StatusStrip(toolsReady = toolsReady, allFiles = allFiles)
 
             LazyColumn(
                 modifier = Modifier.weight(1f).fillMaxWidth(),
@@ -257,7 +326,7 @@ private fun App() {
                     )
                 }
                 if (busy) {
-                    item(key = "loading") { LoadingRow(slow = slow) }
+                    item(key = "loading") { LoadingRow(slow = slow, notice = notice) }
                 }
             }
 
@@ -277,6 +346,17 @@ private fun App() {
     if (showSettings) {
         SettingsDialog(
             prefs = prefs,
+            version = remember {
+                runCatching {
+                    context.packageManager.getPackageInfo(context.packageName, 0).versionName
+                }.getOrNull() ?: "1.4"
+            },
+            toolsReady = toolsReady,
+            toolsBusy = toolsBusy,
+            toolsNote = toolsNote,
+            allFiles = allFiles,
+            onInstallTools = { installTools() },
+            onOpenAllFiles = { openAllFilesSettings(context) },
             onDismiss = { showSettings = false },
             onSaved = { autoRun = prefs.autoRun }
         )
@@ -292,6 +372,27 @@ private fun App() {
             },
             onDismiss = { pending = null }
         )
+    }
+}
+
+private fun openAllFilesSettings(context: android.content.Context) {
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+        try {
+            context.startActivity(
+                Intent(
+                    Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION,
+                    Uri.parse("package:" + context.packageName)
+                )
+            )
+        } catch (e: Exception) {
+            try {
+                context.startActivity(Intent(Settings.ACTION_MANAGE_ALL_FILES_ACCESS_PERMISSION))
+            } catch (e2: Exception) {
+            }
+        }
+    } else {
+        val activity = context as? Activity
+        activity?.requestPermissions(arrayOf(Manifest.permission.WRITE_EXTERNAL_STORAGE), 41)
     }
 }
 
@@ -335,9 +436,30 @@ private fun TopBar(scrolled: Boolean, onSettings: () -> Unit) {
 }
 
 @Composable
+private fun StatusStrip(toolsReady: Boolean, allFiles: Boolean) {
+    val p = LocalPalette.current
+    Row(
+        modifier = Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, bottom = 4.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Text(
+            text = if (toolsReady) "الأدوات: busybox" else "الأدوات: ناقصة",
+            style = Type.caption,
+            color = if (toolsReady) p.secondary else p.error
+        )
+        Text(" · ", style = Type.caption, color = p.secondary)
+        Text(
+            text = if (allFiles) "الملفات: كلشي" else "الملفات: محدود",
+            style = Type.caption,
+            color = if (allFiles) p.secondary else p.error
+        )
+    }
+}
+
+@Composable
 private fun EmptyState(onPick: (String) -> Unit) {
     val p = LocalPalette.current
-    Column(modifier = Modifier.fillMaxWidth().padding(top = 32.dp)) {
+    Column(modifier = Modifier.fillMaxWidth().padding(top = 24.dp)) {
         Text(
             text = "اكتب طلبك، والتطبيق كيحولو لأمر ديال الشل.",
             style = Type.headline,
@@ -348,6 +470,7 @@ private fun EmptyState(onPick: (String) -> Unit) {
             Surface(
                 color = p.surface,
                 shape = RoundedCornerShape(20.dp),
+                border = BorderStroke(1.dp, p.outline),
                 modifier = Modifier.padding(bottom = 8.dp).clickable { onPick(sample) }
             ) {
                 Text(
@@ -388,6 +511,8 @@ private fun TurnRow(
             }
         }
 
+        Kind.SEARCH -> SearchRow(turn)
+
         Kind.ERROR -> {
             val prompt = turn.retryPrompt
             Row(
@@ -423,18 +548,14 @@ private fun TurnRow(
         ) {
             if (!turn.explain.isNullOrBlank()) {
                 Text(
-                    text = turn.explain,
+                    text = isolateTechnical(turn.explain.orEmpty()),
                     style = Type.body.copy(textDirection = TextDirection.Rtl),
                     color = p.text
                 )
             }
             val command = turn.command
             if (command != null) {
-                CommandBlock(turn = turn, command = command, onRun = onRun, onStop = onStop)
-            }
-            val output = turn.output
-            if (output != null && output.isNotEmpty()) {
-                OutputBlock(turnId = turn.id, output = output, ok = turn.exitCode == 0)
+                CommandModule(turn = turn, command = command, onRun = onRun, onStop = onStop)
             }
             val provider = turn.provider
             if (provider != null) {
@@ -449,118 +570,173 @@ private fun TurnRow(
 }
 
 @Composable
-private fun CommandBlock(
+private fun SearchRow(turn: Turn) {
+    val p = LocalPalette.current
+    var open by remember(turn.id) { mutableStateOf(false) }
+    Column(modifier = Modifier.fillMaxWidth()) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text(
+                text = "بحث · " + turn.text + " · " + turn.items.size + " نتيجة",
+                style = Type.caption,
+                color = p.secondary,
+                modifier = Modifier.weight(1f)
+            )
+            if (turn.items.isNotEmpty()) {
+                TextButton(
+                    onClick = { open = !open },
+                    contentPadding = PaddingValues(horizontal = 8.dp),
+                    modifier = Modifier.height(32.dp)
+                ) {
+                    Text(if (open) "طوي" else "عرض", style = Type.caption, color = p.accent)
+                }
+            }
+        }
+        if (open) {
+            for (item in turn.items) {
+                Column(modifier = Modifier.fillMaxWidth().padding(top = 8.dp)) {
+                    Text(item.title, style = Type.caption, color = p.text)
+                    Text(
+                        text = item.url,
+                        style = Type.caption.copy(textDirection = TextDirection.Ltr, textAlign = TextAlign.Left),
+                        color = p.accent,
+                        maxLines = 1
+                    )
+                    if (item.snippet.isNotBlank()) {
+                        Text(item.snippet, style = Type.caption, color = p.secondary, maxLines = 3)
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun CommandModule(
     turn: Turn,
     command: String,
     onRun: (Long, String) -> Unit,
     onStop: (Long) -> Unit
 ) {
     val p = LocalPalette.current
+    val dark = isSystemInDarkTheme()
     val clipboard = LocalClipboardManager.current
+    var expanded by remember(turn.id) { mutableStateOf(false) }
+    val output = turn.output
+    val failed = turn.exitCode != null && turn.exitCode != 0
 
-    Column(modifier = Modifier.fillMaxWidth()) {
-        Surface(color = p.codeSurface, shape = RoundedCornerShape(16.dp), modifier = Modifier.fillMaxWidth()) {
-            Column(modifier = Modifier.fillMaxWidth()) {
-                Row(
-                    modifier = Modifier.fillMaxWidth().height(40.dp).padding(start = 14.dp, end = 6.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Text("الأمر", style = Type.caption, color = p.secondary, modifier = Modifier.weight(1f))
-                    TextButton(
-                        onClick = { clipboard.setText(AnnotatedString(command)) },
-                        contentPadding = PaddingValues(horizontal = 10.dp),
-                        modifier = Modifier.height(32.dp)
-                    ) {
-                        Text("نسخ", style = Type.caption, color = p.accent)
-                    }
-                }
-                SelectionContainer {
+    Surface(
+        color = p.codeSurface,
+        shape = RoundedCornerShape(16.dp),
+        border = if (dark) null else BorderStroke(1.dp, p.outline),
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Column(modifier = Modifier.fillMaxWidth()) {
+            Row(
+                modifier = Modifier.fillMaxWidth().height(44.dp).padding(start = 14.dp, end = 6.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text("الأمر", style = Type.caption, color = p.secondary)
+                if (turn.exitCode != null) {
+                    Text(" · ", style = Type.caption, color = p.secondary)
                     Text(
-                        text = forDisplay(command),
-                        modifier = Modifier.fillMaxWidth().padding(start = 14.dp, end = 14.dp, bottom = 12.dp),
-                        style = Type.command.copy(textDirection = TextDirection.Ltr, textAlign = TextAlign.Left),
-                        color = p.text
+                        text = if (failed) "ما خدمش · " + turn.exitCode else "تم",
+                        style = Type.caption,
+                        color = if (failed) p.error else p.accent
                     )
                 }
-            }
-        }
-        Spacer(modifier = Modifier.height(8.dp))
-        Box(modifier = Modifier.height(48.dp), contentAlignment = Alignment.CenterStart) {
-            when {
-                turn.running -> OutlinedButton(
-                    onClick = { onStop(turn.id) },
-                    shape = RoundedCornerShape(20.dp),
-                    border = BorderStroke(1.dp, p.outline),
-                    contentPadding = PaddingValues(horizontal = 18.dp),
-                    modifier = Modifier.height(40.dp)
+                Spacer(modifier = Modifier.weight(1f))
+                TextButton(
+                    onClick = { clipboard.setText(AnnotatedString(command)) },
+                    contentPadding = PaddingValues(horizontal = 10.dp),
+                    modifier = Modifier.height(32.dp)
                 ) {
-                    CircularProgressIndicator(
-                        modifier = Modifier.size(14.dp),
-                        color = p.accent,
-                        strokeWidth = 2.dp
-                    )
-                    Spacer(modifier = Modifier.width(8.dp))
-                    Text("وقّف", style = Type.button, color = p.text)
-                }
-
-                turn.exitCode != null -> OutlinedButton(
-                    onClick = { onRun(turn.id, command) },
-                    shape = RoundedCornerShape(20.dp),
-                    border = BorderStroke(1.dp, p.outline),
-                    contentPadding = PaddingValues(horizontal = 18.dp),
-                    modifier = Modifier.height(40.dp)
-                ) {
-                    Text("عاود شغّل", style = Type.button, color = p.text)
-                }
-
-                else -> Button(
-                    onClick = { onRun(turn.id, command) },
-                    shape = RoundedCornerShape(20.dp),
-                    colors = ButtonDefaults.buttonColors(containerColor = p.accent, contentColor = p.onAccent),
-                    contentPadding = PaddingValues(horizontal = 22.dp),
-                    modifier = Modifier.height(40.dp)
-                ) {
-                    Text("شغّل", style = Type.button)
+                    Text("نسخ", style = Type.caption, color = p.secondary)
                 }
             }
-        }
-    }
-}
 
-@Composable
-private fun OutputBlock(turnId: Long, output: String, ok: Boolean) {
-    val p = LocalPalette.current
-    val lines = output.lines()
-    val more = lines.size > 8
-    var expanded by remember(turnId) { mutableStateOf(false) }
-    val shown = if (more && !expanded) lines.take(8).joinToString("\n") else output
-
-    Surface(color = p.codeSurface, shape = RoundedCornerShape(16.dp), modifier = Modifier.fillMaxWidth()) {
-        Column(modifier = Modifier.fillMaxWidth().padding(start = 14.dp, end = 14.dp, top = 10.dp, bottom = 12.dp)) {
-            Text(
-                text = if (ok) "تم" else "ما خدمش",
-                style = Type.caption,
-                color = if (ok) p.accent else p.error
-            )
-            Spacer(modifier = Modifier.height(6.dp))
             SelectionContainer {
                 Text(
-                    text = shown,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .heightIn(max = 360.dp)
-                        .verticalScroll(rememberScrollState()),
+                    text = forDisplay(command),
+                    modifier = Modifier.fillMaxWidth().padding(start = 14.dp, end = 14.dp),
                     style = Type.command.copy(textDirection = TextDirection.Ltr, textAlign = TextAlign.Left),
                     color = p.text
                 )
             }
-            if (more) {
-                TextButton(
-                    onClick = { expanded = !expanded },
-                    contentPadding = PaddingValues(horizontal = 0.dp),
-                    modifier = Modifier.height(32.dp)
-                ) {
-                    Text(if (expanded) "طوي" else "شوف كلشي", style = Type.caption, color = p.accent)
+
+            if (output != null && output.isNotEmpty()) {
+                Spacer(modifier = Modifier.height(10.dp))
+                Box(modifier = Modifier.fillMaxWidth().height(1.dp).background(p.outline))
+                val lines = output.lines()
+                val more = lines.size > 8
+                val shown = if (more && !expanded) lines.take(8).joinToString("\n") else output
+                Column(modifier = Modifier.fillMaxWidth().padding(start = 14.dp, end = 14.dp, top = 10.dp)) {
+                    SelectionContainer {
+                        Text(
+                            text = shown,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(max = 320.dp)
+                                .verticalScroll(rememberScrollState()),
+                            style = Type.command.copy(textDirection = TextDirection.Ltr, textAlign = TextAlign.Left),
+                            color = p.text
+                        )
+                    }
+                    if (more) {
+                        TextButton(
+                            onClick = { expanded = !expanded },
+                            contentPadding = PaddingValues(horizontal = 0.dp),
+                            modifier = Modifier.height(32.dp)
+                        ) {
+                            Text(
+                                text = if (expanded) "طوي ▲" else "شوف كلشي · " + lines.size + " سطر ▼",
+                                style = Type.caption,
+                                color = p.accent
+                            )
+                        }
+                    }
+                }
+            }
+
+            Row(
+                modifier = Modifier.fillMaxWidth().padding(start = 14.dp, end = 14.dp, top = 8.dp, bottom = 12.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                when {
+                    turn.running -> OutlinedButton(
+                        onClick = { onStop(turn.id) },
+                        shape = RoundedCornerShape(24.dp),
+                        border = BorderStroke(1.dp, p.outline),
+                        contentPadding = PaddingValues(horizontal = 20.dp),
+                        modifier = Modifier.height(48.dp)
+                    ) {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(16.dp),
+                            color = p.accent,
+                            strokeWidth = 2.dp
+                        )
+                        Spacer(modifier = Modifier.width(10.dp))
+                        Text("وقّف", style = Type.button, color = p.text)
+                    }
+
+                    turn.exitCode != null -> Button(
+                        onClick = { onRun(turn.id, command) },
+                        shape = RoundedCornerShape(24.dp),
+                        colors = ButtonDefaults.buttonColors(containerColor = p.accent, contentColor = p.onAccent),
+                        contentPadding = PaddingValues(horizontal = 24.dp),
+                        modifier = Modifier.height(48.dp)
+                    ) {
+                        Text("عاود شغّل", style = Type.button)
+                    }
+
+                    else -> Button(
+                        onClick = { onRun(turn.id, command) },
+                        shape = RoundedCornerShape(24.dp),
+                        colors = ButtonDefaults.buttonColors(containerColor = p.accent, contentColor = p.onAccent),
+                        contentPadding = PaddingValues(horizontal = 24.dp),
+                        modifier = Modifier.height(48.dp)
+                    ) {
+                        Text("شغّل", style = Type.button)
+                    }
                 }
             }
         }
@@ -568,14 +744,16 @@ private fun OutputBlock(turnId: Long, output: String, ok: Boolean) {
 }
 
 @Composable
-private fun LoadingRow(slow: Boolean) {
+private fun LoadingRow(slow: Boolean, notice: String?) {
     val p = LocalPalette.current
     Row(verticalAlignment = Alignment.CenterVertically) {
         PulsingDot(color = p.secondary)
-        if (slow) {
-            Spacer(modifier = Modifier.width(10.dp))
-            Text("باقي كنفكر…", style = Type.caption, color = p.secondary)
-        }
+        Spacer(modifier = Modifier.width(10.dp))
+        Text(
+            text = notice ?: if (slow) "باقي كنفكر…" else "كنفكر…",
+            style = Type.caption,
+            color = if (notice != null) p.text else p.secondary
+        )
     }
 }
 
@@ -596,7 +774,7 @@ private fun InputBar(value: String, onValueChange: (String) -> Unit, busy: Boole
     val p = LocalPalette.current
     val canSend = !busy && value.isNotBlank()
 
-    Row(modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 10.dp)) {
+    Row(modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 14.dp)) {
         Surface(
             color = p.surface,
             shape = RoundedCornerShape(26.dp),
@@ -650,11 +828,11 @@ private fun ConfirmDialog(command: String, onConfirm: () -> Unit, onDismiss: () 
     val p = LocalPalette.current
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text("هاد الأمر ماشي غير قراية", style = Type.topBar, color = p.text) },
+        title = { Text("هاد الأمر كيمسح ولا كيبدل", style = Type.topBar, color = p.text) },
         text = {
             Column {
                 Text(
-                    "يمكن يبدل ولا يمسح شي حاجة. راجعو قبل ما تشغلو.",
+                    "يمكن يمسح ولا يبدل شي حاجة فالجهاز. راجعو قبل ما تشغلو.",
                     style = Type.caption,
                     color = p.secondary
                 )
@@ -684,44 +862,44 @@ private fun ConfirmDialog(command: String, onConfirm: () -> Unit, onDismiss: () 
 }
 
 @Composable
-private fun SettingsDialog(prefs: Prefs, onDismiss: () -> Unit, onSaved: () -> Unit) {
+private fun SettingsDialog(
+    prefs: Prefs,
+    version: String,
+    toolsReady: Boolean,
+    toolsBusy: Boolean,
+    toolsNote: String?,
+    allFiles: Boolean,
+    onInstallTools: () -> Unit,
+    onOpenAllFiles: () -> Unit,
+    onDismiss: () -> Unit,
+    onSaved: () -> Unit
+) {
     val p = LocalPalette.current
     var key by remember { mutableStateOf(prefs.apiKey) }
+    var showKey by remember { mutableStateOf(false) }
     var geminiModel by remember { mutableStateOf(prefs.model) }
     var groqModel by remember { mutableStateOf(prefs.groqModel) }
     var auto by remember { mutableStateOf(prefs.autoRun) }
-    val isGroq = key.trim().startsWith("gsk_")
+    var confirm by remember { mutableStateOf(prefs.confirmDestructive) }
+    val trimmed = key.trim()
+    val isGroq = trimmed.startsWith("gsk_")
+    val isGemini = trimmed.startsWith("AIza")
+
+    val keyHelper = when {
+        trimmed.isEmpty() -> "بلا مفتاح: كيخدم بالسيرفرات المجانية، OVH أولا وبعدها Pollinations."
+        isGemini -> "هاد المفتاح ديال Gemini."
+        isGroq -> "هاد المفتاح ديال Groq."
+        else -> "هاد المفتاح ما تعرفناهش، غادي يتجاهل ويخدم بالسيرفرات المجانية."
+    }
 
     AlertDialog(
         onDismissRequest = onDismiss,
         title = { Text("الإعدادات", style = Type.topBar, color = p.text) },
         text = {
             Column(modifier = Modifier.verticalScroll(rememberScrollState())) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text("التشغيل التلقائي", style = Type.body, color = p.text, modifier = Modifier.weight(1f))
-                    Switch(checked = auto, onCheckedChange = { auto = it })
-                }
-                Text(
-                    "إلا كان مفتوح، الأمر كيتنفذ بوحدو من بعد ما يجي. الأوامر اللي ماشي غير قراية كيسولك قبل.",
-                    style = Type.caption,
-                    color = p.secondary
-                )
-                Spacer(modifier = Modifier.height(16.dp))
-                OutlinedTextField(
-                    value = key,
-                    onValueChange = { key = it },
-                    label = { Text("مفتاح Gemini (اختياري)", style = Type.caption) },
-                    textStyle = Type.body,
-                    singleLine = true,
-                    visualTransformation = PasswordVisualTransformation(),
-                    modifier = Modifier.fillMaxWidth()
-                )
-                Text(
-                    "المفتاح اختياري: مفتاح Gemini كيبدا بـ AIza، ومفتاح Groq كيبدا بـ gsk_. إلا خليتيه خاوي كيخدم التطبيق بالسيرفرات المجانية.",
-                    style = Type.caption,
-                    color = p.secondary
-                )
-                Spacer(modifier = Modifier.height(12.dp))
+
+                Text("الموديل", style = Type.topBar, color = p.text)
+                Spacer(modifier = Modifier.height(6.dp))
                 OutlinedTextField(
                     value = if (isGroq) groqModel else geminiModel,
                     onValueChange = { if (isGroq) groqModel = it else geminiModel = it },
@@ -731,10 +909,106 @@ private fun SettingsDialog(prefs: Prefs, onDismiss: () -> Unit, onSaved: () -> U
                     modifier = Modifier.fillMaxWidth()
                 )
                 Text(
-                    if (isGroq) "كتب اسم الموديل اللي عطاك Groq، بحال ما هو." else "الموديل اللي كيتستعمل مع مفتاح Gemini.",
+                    if (isGroq) {
+                        "خليه خاوي وغادي يختار التطبيق موديل من حساب Groq ديالك بوحدو."
+                    } else {
+                        "الموديل اللي كيتستعمل مع مفتاح Gemini. خليه خاوي وغادي يختار التطبيق موديل صالح."
+                    },
                     style = Type.caption,
                     color = p.secondary
                 )
+
+                Spacer(modifier = Modifier.height(18.dp))
+                Text("المفتاح", style = Type.topBar, color = p.text)
+                Spacer(modifier = Modifier.height(6.dp))
+                OutlinedTextField(
+                    value = key,
+                    onValueChange = { key = it },
+                    label = { Text("مفتاح API (اختياري)", style = Type.caption) },
+                    textStyle = Type.body,
+                    singleLine = true,
+                    visualTransformation = if (showKey) VisualTransformation.None else PasswordVisualTransformation(),
+                    trailingIcon = {
+                        TextButton(
+                            onClick = { showKey = !showKey },
+                            contentPadding = PaddingValues(horizontal = 8.dp)
+                        ) {
+                            Text(if (showKey) "خبي" else "وري", style = Type.caption, color = p.accent)
+                        }
+                    },
+                    modifier = Modifier.fillMaxWidth()
+                )
+                Text(keyHelper, style = Type.caption, color = p.secondary)
+
+                Spacer(modifier = Modifier.height(18.dp))
+                Text("التنفيذ", style = Type.topBar, color = p.text)
+                Spacer(modifier = Modifier.height(6.dp))
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text("التشغيل التلقائي", style = Type.body, color = p.text, modifier = Modifier.weight(1f))
+                    Switch(checked = auto, onCheckedChange = { auto = it })
+                }
+                Text(
+                    "إلا كان مفتوح، الأمر كيتنفذ بوحدو من بعد ما يجي.",
+                    style = Type.caption,
+                    color = p.secondary
+                )
+                Spacer(modifier = Modifier.height(8.dp))
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text("سولني قبل ما نمسح ولا نبدل", style = Type.body, color = p.text, modifier = Modifier.weight(1f))
+                    Switch(checked = confirm, onCheckedChange = { confirm = it })
+                }
+                Text(
+                    "غير الأوامر اللي كتمسح ولا كتبدل ملفات، حتى إلا كان التشغيل التلقائي مفتوح.",
+                    style = Type.caption,
+                    color = p.secondary
+                )
+
+                Spacer(modifier = Modifier.height(18.dp))
+                Text("الأدوات", style = Type.topBar, color = p.text)
+                Text(
+                    when {
+                        toolsBusy -> "كيتحمل…"
+                        toolsReady -> "busybox " + Tools.VERSION + " مثبتة وكيتزاد لـ PATH ديال كل أمر."
+                        else -> "ماشي مثبتة. الأوامر غادي تخدم غير بأدوات النظام."
+                    },
+                    style = Type.caption,
+                    color = if (toolsReady) p.secondary else p.error
+                )
+                if (toolsNote != null) {
+                    Text(toolsNote, style = Type.caption, color = p.secondary)
+                }
+                TextButton(
+                    onClick = onInstallTools,
+                    contentPadding = PaddingValues(horizontal = 0.dp),
+                    enabled = !toolsBusy
+                ) {
+                    Text(if (toolsReady) "عاود ثبّت" else "ثبّت الأدوات", style = Type.button, color = p.accent)
+                }
+
+                Spacer(modifier = Modifier.height(8.dp))
+                Text("الوصول لجميع الملفات", style = Type.topBar, color = p.text)
+                Text(
+                    if (allFiles) {
+                        "مفعل: التطبيق كيقدر يقرا ويكتب فكل مكان فالتخزين، وهادشي ضروري باش يعدل ملفات التطبيقات الأخرى."
+                    } else {
+                        "مطفي: التطبيق كيشوف غير الملفات ديالو. إلا فعّلتيه كيقدر يقرا ويكتب ويمسح فكل التخزين."
+                    },
+                    style = Type.caption,
+                    color = if (allFiles) p.secondary else p.text
+                )
+                TextButton(
+                    onClick = onOpenAllFiles,
+                    contentPadding = PaddingValues(horizontal = 0.dp)
+                ) {
+                    Text(
+                        if (allFiles) "بدل الإذن من إعدادات النظام" else "افتح إعدادات النظام وفعّلو",
+                        style = Type.button,
+                        color = p.accent
+                    )
+                }
+
+                Spacer(modifier = Modifier.height(18.dp))
+                Text("الإصدار " + version, style = Type.caption, color = p.secondary)
             }
         },
         confirmButton = {
@@ -743,6 +1017,7 @@ private fun SettingsDialog(prefs: Prefs, onDismiss: () -> Unit, onSaved: () -> U
                 prefs.model = geminiModel.trim()
                 prefs.groqModel = groqModel.trim()
                 prefs.autoRun = auto
+                prefs.confirmDestructive = confirm
                 onSaved()
                 onDismiss()
             }) { Text("حفظ", style = Type.button, color = p.accent) }

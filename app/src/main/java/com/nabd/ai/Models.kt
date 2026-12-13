@@ -7,7 +7,7 @@ interface ModelCache {
     fun saveGeminiModel(id: String)
 }
 
-enum class Kind { USER, MODEL, ERROR }
+enum class Kind { USER, MODEL, ERROR, SEARCH }
 
 data class Turn(
     val id: Long,
@@ -19,5 +19,6 @@ data class Turn(
     val running: Boolean = false,
     val exitCode: Int? = null,
     val retryPrompt: String? = null,
-    val provider: String? = null
+    val provider: String? = null,
+    val items: List<Search.Item> = emptyList()
 )

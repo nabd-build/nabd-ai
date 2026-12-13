@@ -19,11 +19,22 @@ object Shell {
 
     private const val MAX_CHARS = 64 * 1024
 
-    fun run(command: String, timeoutMs: Long = 30000, onStart: (Job) -> Unit = {}): Out {
+    fun run(
+        command: String,
+        timeoutMs: Long = 30000,
+        pathPrefix: String? = null,
+        onStart: (Job) -> Unit = {}
+    ): Out {
         val sb = StringBuilder()
         val process = try {
             ProcessBuilder("/system/bin/sh", "-c", command)
                 .redirectErrorStream(true)
+                .apply {
+                    if (!pathPrefix.isNullOrBlank()) {
+                        val current = environment()["PATH"] ?: "/system/bin:/system/xbin"
+                        environment()["PATH"] = pathPrefix + ":" + current
+                    }
+                }
                 .start()
         } catch (e: Exception) {
             return Out("تعذر تشغيل الأمر.", -1, false, false)
