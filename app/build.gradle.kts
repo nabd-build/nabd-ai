@@ -11,13 +11,28 @@ android {
         applicationId = "com.nabd.ai"
         minSdk = 24
         targetSdk = 34
-        versionCode = 2
-        versionName = "1.1"
+        versionCode = 3
+        versionName = "1.2"
+    }
+
+    signingConfigs {
+        // One pinned key for every build, committed on purpose. Its password is public and it is
+        // not a secret: it only has to stay the same so each APK installs over the previous one.
+        create("nabd") {
+            storeFile = file("../keystore/nabd.jks")
+            storePassword = "nabdai123456"
+            keyAlias = "nabd"
+            keyPassword = "nabdai123456"
+        }
     }
 
     buildTypes {
+        debug {
+            signingConfig = signingConfigs.getByName("nabd")
+        }
         release {
             isMinifyEnabled = false
+            signingConfig = signingConfigs.getByName("nabd")
         }
     }
 

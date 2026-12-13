@@ -32,11 +32,17 @@ jobs:
       - name: Name the APK
         run: cp app/build/outputs/apk/debug/app-debug.apk nabd-ai.apk
 
+      - name: Read the app version
+        id: ver
+        run: |
+          VERSION=$(sed -n 's/.*versionName = "\(.*\)".*/\1/p' app/build.gradle.kts | head -1)
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+
       - name: Publish release with the APK
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: v1.1
-          name: nabd-ai v1.1
-          body: "Debug APK, built from commit ${{ github.sha }}."
+          tag_name: v${{ steps.ver.outputs.version }}-b${{ github.run_number }}
+          name: nabd-ai v${{ steps.ver.outputs.version }} (build ${{ github.run_number }})
+          body: "Debug APK, built from commit ${{ github.sha }}. Signed with the pinned key in keystore/nabd.jks, so it installs over the previous build."
           files: nabd-ai.apk
           make_latest: true
