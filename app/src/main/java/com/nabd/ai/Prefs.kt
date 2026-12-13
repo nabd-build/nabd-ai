@@ -13,7 +13,7 @@ class Prefs(context: Context) {
         }
 
     var autoRun: Boolean
-        get() = sp.getBoolean("auto_run", false)
+        get() = sp.getBoolean("auto_run", true)
         set(value) {
             sp.edit().putBoolean("auto_run", value).apply()
         }

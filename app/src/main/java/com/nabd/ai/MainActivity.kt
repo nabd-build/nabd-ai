@@ -70,7 +70,12 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         setContent {
-            MaterialTheme(colorScheme = lightColorScheme()) {
+            MaterialTheme(
+                colorScheme = lightColorScheme(
+                    primary = Color(0xFF4ADE80),
+                    onPrimary = Color(0xFF0E1116)
+                )
+            ) {
                 App()
             }
         }
@@ -222,7 +227,7 @@ private fun TopBar(providerLabel: String, onSettings: () -> Unit) {
         ) {
             Column(modifier = Modifier.weight(1f)) {
                 Text(
-                    text = "نبض AI",
+                    text = "AI Terminal",
                     color = MaterialTheme.colorScheme.onPrimary,
                     fontSize = 20.sp,
                     fontWeight = FontWeight.Bold
@@ -414,7 +419,7 @@ private fun SettingsDialog(prefs: Prefs, onDismiss: () -> Unit, onSaved: () -> U
                     modifier = Modifier.fillMaxWidth()
                 )
                 Text(
-                    "خليه خاوي وغادي يخدم التطبيق بالموديل المجاني بلا مفتاح. إلا كان السيرفر المجاني مشغول، زيد المفتاح هنا.",
+                    "خليه خاوي وغادي يخدم التطبيق بالسيرفرات المجانية بلا مفتاح. إلا كانو مشغولين، المفتاح هو الحل الأخير.",
                     fontSize = 12.sp,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )

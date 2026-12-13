@@ -17,8 +17,11 @@ object Llm {
 
     data class Result(val explain: String, val command: String)
 
-    /** OpenAI-compatible endpoints tried in order, no key needed. */
-    private val FREE_URLS = listOf("https://text.pollinations.ai/openai")
+    /** OpenAI-compatible endpoints tried in order, no key and no account needed. */
+    private val FREE_ENDPOINTS = listOf(
+        "https://oai.endpoints.kepler.ai.cloud.ovh.net/v1/chat/completions" to "Meta-Llama-3_3-70B-Instruct",
+        "https://text.pollinations.ai/openai" to "openai"
+    )
     private const val GEMINI_BASE = "https://generativelanguage.googleapis.com/v1beta/models/"
 
     private val SYSTEM = """
@@ -35,8 +38,8 @@ object Llm {
         if (geminiKey.isNotBlank()) {
             attempts.add { callGemini(geminiKey, model, history, prompt) }
         }
-        for (url in FREE_URLS) {
-            attempts.add { callFree(url, history, prompt) }
+        for (endpoint in FREE_ENDPOINTS) {
+            attempts.add { callFree(endpoint.first, endpoint.second, history, prompt) }
         }
 
         var last: LlmException? = null
@@ -56,12 +59,15 @@ object Llm {
                 failure.rateLimited
             )
         }
-        throw failure
+        throw LlmException(
+            "السيرفرات المجانية مشغولة دابا. عاود المحاولة، ولا زيد مفتاح Gemini فالإعدادات كحل أخير.",
+            rateLimited = true
+        )
     }
 
     // ---------- keyless default provider ----------
 
-    private fun callFree(url: String, history: List<Pair<String, String>>, prompt: String): String {
+    private fun callFree(url: String, model: String, history: List<Pair<String, String>>, prompt: String): String {
         val messages = JSONArray()
         messages.put(JSONObject().put("role", "system").put("content", SYSTEM))
         for ((role, text) in history) {
@@ -70,7 +76,7 @@ object Llm {
         messages.put(JSONObject().put("role", "user").put("content", prompt))
 
         val body = JSONObject()
-            .put("model", "openai")
+            .put("model", model)
             .put("messages", messages)
 
         val res = post(url, body, null)
