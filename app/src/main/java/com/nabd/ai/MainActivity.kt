@@ -18,7 +18,9 @@ import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -36,7 +38,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
@@ -129,14 +131,27 @@ private fun hasAllFiles(context: android.content.Context): Boolean {
 }
 
 class MainActivity : ComponentActivity() {
+
+    private var shared by mutableStateOf<String?>(null)
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        shared = readShare(this, intent)
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        shared = readShare(this, intent)
         setContent {
             val dark = isSystemInDarkTheme()
             val palette = if (dark) DarkPalette else LightPalette
             CompositionLocalProvider(LocalPalette provides palette) {
                 MaterialTheme(colorScheme = if (dark) darkSchemeOf(palette) else schemeOf(palette)) {
-                    App()
+                    App(
+                        shared = shared,
+                        onConsumeShared = { shared = null }
+                    )
                 }
             }
         }
@@ -144,7 +159,7 @@ class MainActivity : ComponentActivity() {
 }
 
 @Composable
-private fun App() {
+private fun App(shared: String?, onConsumeShared: () -> Unit) {
     val context = LocalContext.current
     val prefs = remember { Prefs(context) }
     val scope = rememberCoroutineScope()
@@ -154,6 +169,14 @@ private fun App() {
     val palette = LocalPalette.current
 
     var input by remember { mutableStateOf("") }
+
+    LaunchedEffect(shared) {
+        val incoming = shared
+        if (incoming != null) {
+            input = incoming
+            onConsumeShared()
+        }
+    }
     var busy by remember { mutableStateOf(false) }
     var slow by remember { mutableStateOf(false) }
     var showSettings by remember { mutableStateOf(false) }
@@ -258,7 +281,9 @@ private fun App() {
                         text = "",
                         explain = result.explain,
                         command = result.command,
-                        provider = result.provider
+                        provider = result.provider,
+                        fallback = result.fallback,
+                        retryPrompt = clean
                     )
                 )
                 notice = null
@@ -312,18 +337,24 @@ private fun App() {
                 modifier = Modifier.weight(1f).fillMaxWidth(),
                 state = listState,
                 contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 12.dp),
-                verticalArrangement = Arrangement.spacedBy(24.dp)
+                verticalArrangement = Arrangement.Top
             ) {
                 if (turns.isEmpty() && !busy) {
                     item(key = "empty") { EmptyState(onPick = { sendPrompt(it) }) }
                 }
-                items(turns, key = { it.id }) { turn ->
-                    TurnRow(
-                        turn = turn,
-                        onRun = { id, command -> requestRun(id, command) },
-                        onStop = { id -> stopRun(id) },
-                        onRetry = { prompt -> sendPrompt(prompt) }
-                    )
+                itemsIndexed(turns, key = { _, it -> it.id }) { index, turn ->
+                    val gap = if (index == 0) 0 else if (sameGroup(turns[index - 1], turn)) 8 else 24
+                    val isNewest = turn.kind == Kind.MODEL &&
+                        turns.indexOfLast { it.kind == Kind.MODEL } == index
+                    Column(modifier = Modifier.fillMaxWidth().padding(top = gap.dp)) {
+                        TurnRow(
+                            turn = turn,
+                            isNewest = isNewest,
+                            onRun = { id, command -> requestRun(id, command) },
+                            onStop = { id -> stopRun(id) },
+                            onRetry = { prompt -> sendPrompt(prompt) }
+                        )
+                    }
                 }
                 if (busy) {
                     item(key = "loading") { LoadingRow(slow = slow, notice = notice) }
@@ -375,6 +406,32 @@ private fun App() {
     }
 }
 
+@Suppress("DEPRECATION")
+private fun readShare(context: android.content.Context, intent: Intent?): String? {
+    if (intent == null || intent.action != Intent.ACTION_SEND) return null
+    val type = intent.type.orEmpty()
+    if (type.startsWith("text/")) {
+        return intent.getStringExtra(Intent.EXTRA_TEXT)?.trim()?.takeIf { it.isNotEmpty() }
+    }
+    val uri: Uri = intent.getParcelableExtra(Intent.EXTRA_STREAM) ?: return null
+    return try {
+        var name = "shared-file"
+        context.contentResolver.query(uri, null, null, null, null)?.use { cursor ->
+            val index = cursor.getColumnIndex(android.provider.OpenableColumns.DISPLAY_NAME)
+            if (index >= 0 && cursor.moveToFirst()) name = cursor.getString(index) ?: name
+        }
+        val dir = java.io.File(context.filesDir, "shared")
+        if (!dir.exists()) dir.mkdirs()
+        val target = java.io.File(dir, name)
+        context.contentResolver.openInputStream(uri)?.use { input ->
+            target.outputStream().use { output -> input.copyTo(output) }
+        }
+        target.absolutePath
+    } catch (e: Exception) {
+        null
+    }
+}
+
 private fun openAllFilesSettings(context: android.content.Context) {
     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
         try {
@@ -393,6 +450,52 @@ private fun openAllFilesSettings(context: android.content.Context) {
     } else {
         val activity = context as? Activity
         activity?.requestPermissions(arrayOf(Manifest.permission.WRITE_EXTERNAL_STORAGE), 41)
+    }
+}
+
+private fun sameGroup(a: Turn, b: Turn): Boolean {
+    val left = a.kind == Kind.USER
+    val right = b.kind == Kind.USER
+    return left == right
+}
+
+private fun shareText(context: android.content.Context, text: String) {
+    val send = Intent(Intent.ACTION_SEND)
+    send.type = "text/plain"
+    send.putExtra(Intent.EXTRA_TEXT, text)
+    try {
+        context.startActivity(Intent.createChooser(send, null))
+    } catch (e: Exception) {
+    }
+}
+
+@Composable
+private fun AssistantActions(turn: Turn, onRetry: (String) -> Unit) {
+    val p = LocalPalette.current
+    val clipboard = LocalClipboardManager.current
+    val context = LocalContext.current
+    val raw = turn.explain.orEmpty()
+    Row(modifier = Modifier.fillMaxWidth().padding(top = 2.dp)) {
+        if (raw.isNotBlank()) {
+            TextButton(
+                onClick = { clipboard.setText(AnnotatedString(raw)) },
+                contentPadding = PaddingValues(horizontal = 10.dp),
+                modifier = Modifier.height(32.dp)
+            ) { Text("نسخ", style = Type.caption, color = p.secondary) }
+            TextButton(
+                onClick = { shareText(context, raw) },
+                contentPadding = PaddingValues(horizontal = 10.dp),
+                modifier = Modifier.height(32.dp)
+            ) { Text("شارك", style = Type.caption, color = p.secondary) }
+        }
+        val prompt = turn.retryPrompt
+        if (prompt != null) {
+            TextButton(
+                onClick = { onRetry(prompt) },
+                contentPadding = PaddingValues(horizontal = 10.dp),
+                modifier = Modifier.height(32.dp)
+            ) { Text("عاود", style = Type.caption, color = p.secondary) }
+        }
     }
 }
 
@@ -484,14 +587,28 @@ private fun EmptyState(onPick: (String) -> Unit) {
     }
 }
 
+private fun copyRaw(context: android.content.Context, text: String) {
+    if (text.isBlank()) return
+    try {
+        val manager = context.getSystemService(android.content.Context.CLIPBOARD_SERVICE)
+                as android.content.ClipboardManager
+        manager.setPrimaryClip(android.content.ClipData.newPlainText("AI Terminal", text))
+        android.widget.Toast.makeText(context, "تنسخ", android.widget.Toast.LENGTH_SHORT).show()
+    } catch (e: Exception) {
+    }
+}
+
+@OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
 @Composable
 private fun TurnRow(
     turn: Turn,
+    isNewest: Boolean,
     onRun: (Long, String) -> Unit,
     onStop: (Long) -> Unit,
     onRetry: (String) -> Unit
 ) {
     val p = LocalPalette.current
+    val context = LocalContext.current
     when (turn.kind) {
         Kind.USER -> Row(
             modifier = Modifier.fillMaxWidth(),
@@ -504,7 +621,12 @@ private fun TurnRow(
             ) {
                 Text(
                     text = turn.text,
-                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp),
+                    modifier = Modifier
+                        .padding(horizontal = 16.dp, vertical = 10.dp)
+                        .combinedClickable(
+                            onClick = {},
+                            onLongClick = { copyRaw(context, turn.text) }
+                        ),
                     style = Type.body.copy(textDirection = TextDirection.Rtl),
                     color = p.text
                 )
@@ -549,6 +671,10 @@ private fun TurnRow(
             if (!turn.explain.isNullOrBlank()) {
                 Text(
                     text = isolateTechnical(turn.explain.orEmpty()),
+                    modifier = Modifier.combinedClickable(
+                        onClick = {},
+                        onLongClick = { copyRaw(context, turn.explain.orEmpty()) }
+                    ),
                     style = Type.body.copy(textDirection = TextDirection.Rtl),
                     color = p.text
                 )
@@ -557,10 +683,13 @@ private fun TurnRow(
             if (command != null) {
                 CommandModule(turn = turn, command = command, onRun = onRun, onStop = onStop)
             }
+            if (isNewest) {
+                AssistantActions(turn = turn, onRetry = onRetry)
+            }
             val provider = turn.provider
-            if (provider != null) {
+            if (provider != null && turn.fallback) {
                 Text(
-                    text = "جاوب: " + provider,
+                    text = "جاوب: " + provider + " (بعد ما فشل اللي قبلو)",
                     style = Type.caption,
                     color = p.secondary
                 )
@@ -807,7 +936,7 @@ private fun InputBar(value: String, onValueChange: (String) -> Unit, busy: Boole
                 Spacer(modifier = Modifier.width(8.dp))
                 Box(
                     modifier = Modifier
-                        .size(40.dp)
+                        .size(46.dp)
                         .background(if (canSend) p.accent else p.outline, CircleShape)
                         .clickable(enabled = canSend) { onSend() },
                     contentAlignment = Alignment.Center

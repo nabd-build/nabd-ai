@@ -20,5 +20,6 @@ data class Turn(
     val exitCode: Int? = null,
     val retryPrompt: String? = null,
     val provider: String? = null,
+    val fallback: Boolean = false,
     val items: List<Search.Item> = emptyList()
 )

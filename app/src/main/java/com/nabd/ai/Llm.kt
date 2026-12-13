@@ -17,7 +17,12 @@ object Llm {
 
     class LlmException(val arabic: String, val rateLimited: Boolean = false) : Exception(arabic)
 
-    data class Result(val explain: String, val command: String?, val provider: String)
+    data class Result(
+        val explain: String,
+        val command: String?,
+        val provider: String,
+        val fallback: Boolean
+    )
 
     sealed class Step {
         data class Answer(val explain: String, val command: String?) : Step()
@@ -35,13 +40,15 @@ object Llm {
     )
 
     private val SYSTEM = """
-        You turn a user request into ONE shell command, or a short bash script, for an Android phone running /system/bin/sh.
-        The user writes in Moroccan Darija, Arabic, or English. Understand the intent and produce the command that does the job.
-        Answer with a single JSON object and nothing else, no markdown, no code fences:
-        {"command": "<the shell command or short script>", "explain": "<one short sentence in Moroccan Darija, in Arabic script, saying what it does>"}
-        If the request is only a greeting or a question that needs no shell command, answer with {"explain": "<your short answer in Moroccan Darija>"} and no command field.
-        Keep command runnable by sh -c on Android. Join multi-line scripts with real newlines inside the string.
-        explain is always one short sentence in Moroccan Darija using Arabic letters.
+        You are the command engine of an Android app. The user writes in Moroccan Darija, Arabic or English and expects you to DO the thing, not to discuss it.
+        Always answer with exactly one JSON object, no markdown, no code fences:
+        {"command": "<one shell command or short bash script>", "explain": "<one short sentence in Moroccan Darija, in Arabic script>"}
+        Never answer with a question. If the request is vague or underspecified, pick the most useful concrete interpretation and do that thing, and say in explain which interpretation you picked so the user can correct you on the next turn. Do not ask first.
+        If the request is large, do the first real step now instead of describing the whole plan: create the file, write the script, list what is there, run the command that produces something the user can see.
+        Only leave the command out when there is genuinely nothing to run, and then explain in one sentence what you would need.
+        You may answer {"search": "<query>"} when you need current facts from the web. You get the top results back, then you answer with command or explain.
+        Keep explain to one short sentence in Moroccan Darija using Arabic letters. Keep the command as short as it can be while still working.
+        The command runs under /system/bin/sh on Android with busybox tools on PATH, in the app's own process, without root.
     """.trimIndent()
 
     private class Attempt(val label: String, val call: (List<Pair<String, String>>) -> String)
@@ -83,7 +90,7 @@ object Llm {
 
         var last: LlmException? = null
         var lastLabel: String? = null
-        for (attempt in attempts) {
+        for ((attemptIndex, attempt) in attempts.withIndex()) {
             var retried = false
             while (true) {
                 var thread = history
@@ -114,7 +121,7 @@ object Llm {
                             continue
                         }
                         val answer = step as Step.Answer
-                        return Result(answer.explain, answer.command, attempt.label)
+                        return Result(answer.explain, answer.command, attempt.label, attemptIndex > 0)
                     }
                     last = LlmException("الموديل ما وصلش لجواب. عاود المحاولة.")
                     lastLabel = attempt.label
