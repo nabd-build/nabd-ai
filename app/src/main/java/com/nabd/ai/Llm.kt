@@ -134,8 +134,7 @@ object Llm {
             if (id.isNotBlank()) ids.add(id)
         }
         if (ids.isEmpty()) return null
-        return ids.filter { chatScore(it) > 0 }.maxByOrNull { chatScore(it) }
-            ?: ids.firstOrNull { chatScore(it) >= 0 }
+        return ids.maxByOrNull { chatScore(it) }?.takeIf { chatScore(it) > 0 }
     }
 
     /** Higher is better; negative means not a chat model at all. */
@@ -144,12 +143,13 @@ object Llm {
         if (s.contains("whisper") || s.contains("tts") || s.contains("guard") ||
             s.contains("embed") || s.contains("moderation")
         ) return -1
-        var n = 0
-        if (s.contains("qwen")) n += 4
-        if (s.contains("llama")) n += 3
+        if (s.contains("gpt-oss-120b")) return 100
+        if (s.contains("gpt-oss-20b")) return 90
+        if (s.contains("qwen")) return 80
+        if (s.contains("llama")) return 60
+        var n = 10
         if (s.contains("instruct")) n += 2
         if (s.contains("chat")) n += 1
-        if (s.contains("70b") || s.contains("8b") || s.contains("32b")) n += 1
         return n
     }
 
