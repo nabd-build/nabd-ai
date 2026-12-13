@@ -1,5 +1,6 @@
 package com.nabd.ai
 
+import android.util.Log
 import org.json.JSONArray
 import org.json.JSONObject
 import java.net.HttpURLConnection
@@ -15,7 +16,7 @@ object Llm {
 
     class LlmException(val arabic: String, val rateLimited: Boolean = false) : Exception(arabic)
 
-    data class Result(val explain: String, val command: String)
+    data class Result(val explain: String, val command: String?)
 
     /** OpenAI-compatible endpoints tried in order, no key and no account needed. */
     private val FREE_ENDPOINTS = listOf(
@@ -81,6 +82,7 @@ object Llm {
 
         val res = post(url, body, null)
         if (res.first !in 200..299) {
+            Log.w("nabd-llm", "free endpoint HTTP " + res.first)
             throw if (res.first == 429) {
                 LlmException(
                     "السيرفر المجاني مشغول دابا (طلبات كثيرة). عاود المحاولة من بعد شوية، ولا زيد مفتاح Gemini فالإعدادات باش تخدم ديما.",
@@ -88,7 +90,7 @@ object Llm {
                 )
             } else {
                 LlmException(
-                    "السيرفر المجاني ما جاوبش مزيان (كود ${res.first}). عاود المحاولة، ولا زيد مفتاح Gemini فالإعدادات.",
+                    "السيرفر المجاني ما جاوبش. عاود المحاولة، ولا زيد مفتاح Gemini فالإعدادات.",
                     rateLimited = true
                 )
             }
@@ -139,13 +141,14 @@ object Llm {
         val name = model.ifBlank { Prefs.DEFAULT_MODEL }
         val res = post(GEMINI_BASE + name + ":generateContent", body, key)
         if (res.first !in 200..299) {
+            Log.w("nabd-llm", "gemini HTTP " + res.first)
             val msg = when (res.first) {
                 400 -> "الطلب ما تقبلش. يمكن المفتاح خاطي ولا اسم الموديل ماشي صحيح."
                 401, 403 -> "مفتاح Gemini ما مقبولش. تحقق منو فالإعدادات."
                 404 -> "الموديل ما لقيناهش. بدل اسم الموديل فالإعدادات."
                 429 -> "وصلتي للحد ديال الطلبات فGemini. تسنى شوية وعاود."
                 in 500..599 -> "سيرفر Gemini فيه مشكل دابا. عاود من بعد."
-                else -> "خطأ من Gemini (كود ${res.first})."
+                else -> "خطأ من Gemini. عاود المحاولة."
             }
             throw LlmException(msg, rateLimited = res.first == 429)
         }
@@ -210,11 +213,11 @@ object Llm {
         } catch (e: Exception) {
             throw LlmException("الموديل رجع شي حاجة ما كانتش JSON. عاود المحاولة.")
         }
-        val command = obj.optString("command", "").trim()
-        if (command.isEmpty()) {
-            throw LlmException("الموديل ما عطاناش أمر. عاود صياغة الطلب.")
+        val command = obj.optString("command", "").trim().ifEmpty { null }
+        val explain = obj.optString("explain", "").trim()
+        if (command == null && explain.isEmpty()) {
+            throw LlmException("الموديل ما رجعش جواب مفهوم. عاود المحاولة.")
         }
-        val explain = obj.optString("explain", "").trim().ifBlank { "ها الأمر اللي غادي يتنفذ." }
         return Result(explain, command)
     }
 }

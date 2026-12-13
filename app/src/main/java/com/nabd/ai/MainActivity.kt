@@ -3,9 +3,17 @@ package com.nabd.ai
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -23,24 +31,24 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.FilledIconButton
-import androidx.compose.material3.IconButton
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
-import androidx.compose.material3.TextField
-import androidx.compose.material3.TextFieldDefaults
-import androidx.compose.material3.darkColorScheme
-import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
@@ -52,77 +60,67 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.TextStyle
-import androidx.compose.ui.text.font.FontFamily
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextDirection
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-
-private val Ink = Color(0xFF0E1116)
-private val Accent = Color(0xFF4ADE80)
-private val CodeSurface = Color(0xFF0E1116)
-private val OutputSurface = Color(0xFF171D25)
-private val CodeText = Color(0xFFE6E9EF)
-private val CodeMuted = Color(0xFF9AA4B2)
 
 private val SAMPLES = listOf(
     "وريني الملفات اللي فالمجلد الحالي",
     "شحال من مساحة باقية فالتليفون",
-    "قلب على ملفات PDF فالتخزين"
+    "شكون أنا فهاد الجهاز"
 )
+
+/** Commands with nothing but a plain word and simple arguments can run on one tap. */
+private val READ_ONLY = setOf(
+    "ls", "df", "date", "getprop", "pwd", "whoami", "id", "uname",
+    "cat", "du", "free", "uptime", "ps", "wc", "head", "tail", "stat"
+)
+
+private val SPECIAL = listOf(";", "|", "&", ">", "<", "$", "(", ")", "\n", "`")
+
+private fun needsConfirm(command: String): Boolean {
+    val cmd = command.trim()
+    if (cmd.isEmpty()) return true
+    if (SPECIAL.any { cmd.contains(it) }) return true
+    val first = cmd.split(Regex("\\s+")).firstOrNull()?.substringAfterLast('/') ?: return true
+    return first !in READ_ONLY
+}
+
+private val ARABIC_RUN = Regex("[\u0600-\u06FF\u0750-\u077F]+")
+
+/** Display only: a left-to-right mark after Arabic arguments so they do not visually swap. */
+private fun forDisplay(command: String): String = ARABIC_RUN.replace(command) { it.value + "\u200E" }
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         setContent {
-            MaterialTheme(colorScheme = if (isSystemInDarkTheme()) darkScheme() else lightScheme()) {
-                App()
+            val dark = isSystemInDarkTheme()
+            val palette = if (dark) DarkPalette else LightPalette
+            CompositionLocalProvider(LocalPalette provides palette) {
+                MaterialTheme(colorScheme = if (dark) darkSchemeOf(palette) else schemeOf(palette)) {
+                    App()
+                }
             }
         }
     }
 }
-
-private fun lightScheme() = lightColorScheme(
-    primary = Accent,
-    onPrimary = Ink,
-    background = Color(0xFFFFFFFF),
-    onBackground = Color(0xFF11161C),
-    surface = Color(0xFFFFFFFF),
-    onSurface = Color(0xFF11161C),
-    surfaceVariant = Color(0xFFF1F3F6),
-    onSurfaceVariant = Color(0xFF4B5563),
-    primaryContainer = Color(0xFFE9F8EF),
-    onPrimaryContainer = Color(0xFF11161C),
-    error = Color(0xFFB3261E)
-)
-
-private fun darkScheme() = darkColorScheme(
-    primary = Accent,
-    onPrimary = Ink,
-    background = Ink,
-    onBackground = Color(0xFFE6E9EF),
-    surface = Ink,
-    onSurface = Color(0xFFE6E9EF),
-    surfaceVariant = Color(0xFF1A2028),
-    onSurfaceVariant = Color(0xFFA8B1BD),
-    primaryContainer = Color(0xFF1B2A22),
-    onPrimaryContainer = Color(0xFFE6E9EF),
-    error = Color(0xFFFFB4AB)
-)
 
 @Composable
 private fun App() {
@@ -130,26 +128,51 @@ private fun App() {
     val prefs = remember { Prefs(context) }
     val scope = rememberCoroutineScope()
     val turns = remember { mutableStateListOf<Turn>() }
+    val jobs = remember { mutableMapOf<Long, Shell.Job>() }
     val listState = rememberLazyListState()
+    val palette = LocalPalette.current
 
     var input by remember { mutableStateOf("") }
     var busy by remember { mutableStateOf(false) }
+    var slow by remember { mutableStateOf(false) }
     var showSettings by remember { mutableStateOf(false) }
+    var pending by remember { mutableStateOf<Pair<Long, String>?>(null) }
     var autoRun by remember { mutableStateOf(prefs.autoRun) }
     var nextId by remember { mutableStateOf(1L) }
 
-    fun runCommand(turnId: Long, command: String) {
+    fun runNow(turnId: Long, command: String) {
         val index = turns.indexOfFirst { it.id == turnId }
         if (index < 0 || turns[index].running) return
         turns[index] = turns[index].copy(running = true, output = "", exitCode = null)
         scope.launch {
-            val result = withContext(Dispatchers.IO) { Shell.run(command) }
+            val result = withContext(Dispatchers.IO) {
+                Shell.run(command) { job -> jobs[turnId] = job }
+            }
+            jobs.remove(turnId)
             val now = turns.indexOfFirst { it.id == turnId }
             if (now >= 0) {
-                val body = if (result.text.isBlank()) "(ما كان حتى ناتج)" else result.text
-                turns[now] = turns[now].copy(running = false, output = body, exitCode = result.exit)
+                var body = result.text
+                if (result.truncated) body = body + "\n… (الناتج طويل، تقص)"
+                if (body.isBlank()) body = "(ما كان حتى ناتج)"
+                turns[now] = turns[now].copy(
+                    running = false,
+                    output = body,
+                    exitCode = result.exit
+                )
             }
         }
+    }
+
+    fun requestRun(turnId: Long, command: String) {
+        if (needsConfirm(command)) {
+            pending = turnId to command
+        } else {
+            runNow(turnId, command)
+        }
+    }
+
+    fun stopRun(turnId: Long) {
+        jobs[turnId]?.cancel()
     }
 
     fun sendPrompt(text: String) {
@@ -175,7 +198,8 @@ private fun App() {
                     )
                 )
                 busy = false
-                if (auto) runCommand(id, result.command)
+                val command = result.command
+                if (auto && command != null) requestRun(id, command)
             } catch (e: Llm.LlmException) {
                 turns.add(Turn(id = nextId++, kind = Kind.ERROR, text = e.arabic, retryPrompt = clean))
                 busy = false
@@ -184,7 +208,7 @@ private fun App() {
                     Turn(
                         id = nextId++,
                         kind = Kind.ERROR,
-                        text = "تعذر الاتصال. تحقق من الإنترنت وعاود المحاولة.",
+                        text = "ما قدرناش نتصلو. تحقق من الإنترنت وعاود المحاولة.",
                         retryPrompt = clean
                     )
                 )
@@ -193,47 +217,58 @@ private fun App() {
         }
     }
 
-    LaunchedEffect(turns.size) {
-        if (turns.isNotEmpty()) {
-            listState.animateScrollToItem(turns.size - 1)
+    LaunchedEffect(busy) {
+        if (busy) {
+            delay(5000)
+            slow = true
+        } else {
+            slow = false
         }
     }
 
+    LaunchedEffect(turns.size, busy) {
+        val count = turns.size + if (busy) 1 else 0
+        if (count > 0) listState.animateScrollToItem(count - 1)
+    }
+
+    val scrolled = listState.firstVisibleItemIndex > 0 || listState.firstVisibleItemScrollOffset > 0
+
     CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Rtl) {
-        Surface(modifier = Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
-            Column(modifier = Modifier.fillMaxSize().imePadding()) {
-                TopBar(onSettings = { showSettings = true })
+        Column(modifier = Modifier.fillMaxSize().background(palette.background).imePadding()) {
+            TopBar(scrolled = scrolled, onSettings = { showSettings = true })
 
-                LazyColumn(
-                    modifier = Modifier.weight(1f).fillMaxWidth(),
-                    state = listState,
-                    contentPadding = PaddingValues(start = 18.dp, end = 18.dp, top = 8.dp, bottom = 12.dp),
-                    verticalArrangement = Arrangement.spacedBy(18.dp)
-                ) {
-                    if (turns.isEmpty()) {
-                        item(key = "empty") { EmptyState(onPick = { sendPrompt(it) }) }
-                    }
-                    items(turns, key = { it.id }) { turn ->
-                        TurnRow(
-                            turn = turn,
-                            autoRun = autoRun,
-                            onRun = { id, command -> runCommand(id, command) },
-                            onRetry = { prompt -> sendPrompt(prompt) }
-                        )
-                    }
+            LazyColumn(
+                modifier = Modifier.weight(1f).fillMaxWidth(),
+                state = listState,
+                contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 12.dp),
+                verticalArrangement = Arrangement.spacedBy(24.dp)
+            ) {
+                if (turns.isEmpty() && !busy) {
+                    item(key = "empty") { EmptyState(onPick = { sendPrompt(it) }) }
                 }
-
-                Composer(
-                    value = input,
-                    onValueChange = { input = it },
-                    busy = busy,
-                    onSend = {
-                        val text = input
-                        input = ""
-                        sendPrompt(text)
-                    }
-                )
+                items(turns, key = { it.id }) { turn ->
+                    TurnRow(
+                        turn = turn,
+                        onRun = { id, command -> requestRun(id, command) },
+                        onStop = { id -> stopRun(id) },
+                        onRetry = { prompt -> sendPrompt(prompt) }
+                    )
+                }
+                if (busy) {
+                    item(key = "loading") { LoadingRow(slow = slow) }
+                }
             }
+
+            InputBar(
+                value = input,
+                onValueChange = { input = it },
+                busy = busy,
+                onSend = {
+                    val text = input
+                    input = ""
+                    sendPrompt(text)
+                }
+            )
         }
     }
 
@@ -244,6 +279,18 @@ private fun App() {
             onSaved = { autoRun = prefs.autoRun }
         )
     }
+
+    val run = pending
+    if (run != null) {
+        ConfirmDialog(
+            command = run.second,
+            onConfirm = {
+                pending = null
+                runNow(run.first, run.second)
+            },
+            onDismiss = { pending = null }
+        )
+    }
 }
 
 private fun buildHistory(turns: List<Turn>): List<Pair<String, String>> {
@@ -251,7 +298,10 @@ private fun buildHistory(turns: List<Turn>): List<Pair<String, String>> {
     for (turn in turns) {
         when (turn.kind) {
             Kind.USER -> pairs.add("user" to turn.text)
-            Kind.MODEL -> pairs.add("model" to (turn.command ?: ""))
+            Kind.MODEL -> {
+                val command = turn.command
+                if (command != null) pairs.add("model" to command)
+            }
             else -> Unit
         }
     }
@@ -259,45 +309,50 @@ private fun buildHistory(turns: List<Turn>): List<Pair<String, String>> {
 }
 
 @Composable
-private fun TopBar(onSettings: () -> Unit) {
-    Row(
-        modifier = Modifier.fillMaxWidth().padding(start = 20.dp, end = 8.dp, top = 10.dp, bottom = 2.dp),
-        verticalAlignment = Alignment.CenterVertically
-    ) {
-        Text(
-            text = "AI Terminal",
-            modifier = Modifier.weight(1f),
-            fontSize = 17.sp,
-            fontWeight = FontWeight.SemiBold,
-            color = MaterialTheme.colorScheme.onBackground
-        )
-        IconButton(onClick = onSettings) {
-            Text("⚙", fontSize = 18.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+private fun TopBar(scrolled: Boolean, onSettings: () -> Unit) {
+    val p = LocalPalette.current
+    Column(modifier = Modifier.fillMaxWidth()) {
+        Box(modifier = Modifier.fillMaxWidth().height(64.dp)) {
+            Text(
+                text = "AI Terminal",
+                style = Type.topBar,
+                color = p.text,
+                modifier = Modifier.align(Alignment.Center)
+            )
+            Box(
+                modifier = Modifier.align(Alignment.CenterEnd).size(48.dp).clickable { onSettings() },
+                contentAlignment = Alignment.Center
+            ) {
+                Text("⚙", fontSize = 18.sp, color = p.secondary)
+            }
+        }
+        if (scrolled) {
+            Box(modifier = Modifier.fillMaxWidth().height(1.dp).background(p.outline))
         }
     }
 }
 
 @Composable
 private fun EmptyState(onPick: (String) -> Unit) {
-    Column(modifier = Modifier.fillMaxWidth().padding(top = 40.dp)) {
+    val p = LocalPalette.current
+    Column(modifier = Modifier.fillMaxWidth().padding(top = 32.dp)) {
         Text(
             text = "اكتب طلبك، والتطبيق كيحولو لأمر ديال الشل.",
-            fontSize = 16.sp,
-            lineHeight = 24.sp,
-            color = MaterialTheme.colorScheme.onBackground
+            style = Type.headline,
+            color = p.text
         )
-        Spacer(modifier = Modifier.height(22.dp))
+        Spacer(modifier = Modifier.height(20.dp))
         for (sample in SAMPLES) {
             Surface(
-                color = MaterialTheme.colorScheme.surfaceVariant,
-                shape = RoundedCornerShape(12.dp),
-                modifier = Modifier.fillMaxWidth().padding(bottom = 8.dp).clickable { onPick(sample) }
+                color = p.surface,
+                shape = RoundedCornerShape(20.dp),
+                modifier = Modifier.padding(bottom = 8.dp).clickable { onPick(sample) }
             ) {
                 Text(
                     text = sample,
-                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
-                    fontSize = 14.sp,
-                    color = MaterialTheme.colorScheme.onSurface
+                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp),
+                    style = Type.button,
+                    color = p.text
                 )
             }
         }
@@ -307,27 +362,26 @@ private fun EmptyState(onPick: (String) -> Unit) {
 @Composable
 private fun TurnRow(
     turn: Turn,
-    autoRun: Boolean,
     onRun: (Long, String) -> Unit,
+    onStop: (Long) -> Unit,
     onRetry: (String) -> Unit
 ) {
+    val p = LocalPalette.current
     when (turn.kind) {
         Kind.USER -> Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.Start
         ) {
             Surface(
-                color = MaterialTheme.colorScheme.primaryContainer,
-                shape = RoundedCornerShape(18.dp),
-                modifier = Modifier.widthIn(max = 320.dp)
+                color = p.surface,
+                shape = RoundedCornerShape(20.dp),
+                modifier = Modifier.widthIn(max = 300.dp)
             ) {
                 Text(
                     text = turn.text,
-                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
-                    fontSize = 16.sp,
-                    lineHeight = 24.sp,
-                    color = MaterialTheme.colorScheme.onPrimaryContainer,
-                    style = TextStyle(textDirection = TextDirection.Content)
+                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp),
+                    style = Type.body.copy(textDirection = TextDirection.Rtl),
+                    color = p.text
                 )
             }
         }
@@ -338,220 +392,329 @@ private fun TurnRow(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically
             ) {
+                Text("!", fontSize = 16.sp, color = p.error)
+                Spacer(modifier = Modifier.width(10.dp))
                 Text(
                     text = turn.text,
                     modifier = Modifier.weight(1f),
-                    fontSize = 13.sp,
-                    lineHeight = 19.sp,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                    style = Type.caption,
+                    color = p.text
                 )
                 if (prompt != null) {
-                    TextButton(onClick = { onRetry(prompt) }) {
-                        Text("عاود", fontSize = 13.sp)
+                    Spacer(modifier = Modifier.width(8.dp))
+                    OutlinedButton(
+                        onClick = { onRetry(prompt) },
+                        shape = RoundedCornerShape(18.dp),
+                        border = BorderStroke(1.dp, p.outline),
+                        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 0.dp),
+                        modifier = Modifier.height(36.dp)
+                    ) {
+                        Text("عاود", style = Type.button, color = p.text)
                     }
                 }
             }
         }
 
-        Kind.MODEL -> Column(modifier = Modifier.fillMaxWidth()) {
-            Text(
-                text = turn.explain ?: "",
-                fontSize = 16.sp,
-                lineHeight = 25.sp,
-                color = MaterialTheme.colorScheme.onBackground
-            )
+        Kind.MODEL -> Column(
+            modifier = Modifier.fillMaxWidth(),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            if (!turn.explain.isNullOrBlank()) {
+                Text(
+                    text = turn.explain,
+                    style = Type.body.copy(textDirection = TextDirection.Rtl),
+                    color = p.text
+                )
+            }
             val command = turn.command
             if (command != null) {
-                Spacer(modifier = Modifier.height(10.dp))
-                CodeBlock(turn = turn, command = command, autoRun = autoRun, onRun = onRun)
+                CommandBlock(turn = turn, command = command, onRun = onRun, onStop = onStop)
+            }
+            val output = turn.output
+            if (output != null && output.isNotEmpty()) {
+                OutputBlock(turnId = turn.id, output = output, ok = turn.exitCode == 0)
             }
         }
     }
 }
 
 @Composable
-private fun CodeBlock(turn: Turn, command: String, autoRun: Boolean, onRun: (Long, String) -> Unit) {
+private fun CommandBlock(
+    turn: Turn,
+    command: String,
+    onRun: (Long, String) -> Unit,
+    onStop: (Long) -> Unit
+) {
+    val p = LocalPalette.current
     val clipboard = LocalClipboardManager.current
+
     Column(modifier = Modifier.fillMaxWidth()) {
-        Surface(color = CodeSurface, shape = RoundedCornerShape(12.dp), modifier = Modifier.fillMaxWidth()) {
-            SelectionContainer {
-                Text(
-                    text = command,
-                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
-                    color = CodeText,
-                    fontFamily = FontFamily.Monospace,
-                    fontSize = 13.sp,
-                    lineHeight = 20.sp,
-                    style = TextStyle(textDirection = TextDirection.Ltr, textAlign = TextAlign.Left)
-                )
-            }
-        }
-        Row(
-            modifier = Modifier.fillMaxWidth().padding(top = 2.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            when {
-                turn.running -> Text(
-                    "كيتنفذ...",
-                    fontSize = 12.sp,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-
-                turn.exitCode != null -> Text(
-                    text = if (turn.exitCode == 0) "تنفذ · نجح" else "تنفذ · كود الخروج ${turn.exitCode}",
-                    fontSize = 12.sp,
-                    color = if (turn.exitCode == 0) MaterialTheme.colorScheme.onSurfaceVariant
-                    else MaterialTheme.colorScheme.error
-                )
-
-                !autoRun -> TextButton(onClick = { onRun(turn.id, command) }) {
-                    Text("شغل", fontSize = 13.sp)
-                }
-            }
-            Spacer(modifier = Modifier.weight(1f))
-            TextButton(onClick = { clipboard.setText(AnnotatedString(command)) }) {
-                Text("نسخ", fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
-            }
-        }
-        val output = turn.output
-        if (output != null && output.isNotEmpty()) {
-            OutputBlock(turnId = turn.id, output = output)
-        }
-    }
-}
-
-@Composable
-private fun OutputBlock(turnId: Long, output: String) {
-    val lines = output.lines()
-    val isLong = lines.size > 6 || output.length > 420
-    var expanded by remember(turnId) { mutableStateOf(!isLong) }
-
-    Column(modifier = Modifier.fillMaxWidth().padding(top = 2.dp)) {
-        Surface(color = OutputSurface, shape = RoundedCornerShape(12.dp), modifier = Modifier.fillMaxWidth()) {
-            Column(modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp)) {
-                if (expanded) {
-                    SelectionContainer {
-                        Text(
-                            text = output,
-                            modifier = Modifier.heightIn(max = 340.dp).verticalScroll(rememberScrollState()),
-                            color = CodeText,
-                            fontFamily = FontFamily.Monospace,
-                            fontSize = 12.sp,
-                            lineHeight = 18.sp,
-                            style = TextStyle(textDirection = TextDirection.Ltr, textAlign = TextAlign.Left)
-                        )
+        Surface(color = p.codeSurface, shape = RoundedCornerShape(16.dp), modifier = Modifier.fillMaxWidth()) {
+            Column(modifier = Modifier.fillMaxWidth()) {
+                Row(
+                    modifier = Modifier.fillMaxWidth().height(40.dp).padding(start = 14.dp, end = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text("الأمر", style = Type.caption, color = p.secondary, modifier = Modifier.weight(1f))
+                    TextButton(
+                        onClick = { clipboard.setText(AnnotatedString(command)) },
+                        contentPadding = PaddingValues(horizontal = 10.dp),
+                        modifier = Modifier.height(32.dp)
+                    ) {
+                        Text("نسخ", style = Type.caption, color = p.accent)
                     }
-                } else {
+                }
+                SelectionContainer {
                     Text(
-                        text = summaryOf(lines),
-                        fontSize = 12.sp,
-                        color = CodeMuted,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        fontFamily = FontFamily.Monospace,
-                        style = TextStyle(textDirection = TextDirection.Ltr, textAlign = TextAlign.Left)
+                        text = forDisplay(command),
+                        modifier = Modifier.fillMaxWidth().padding(start = 14.dp, end = 14.dp, bottom = 12.dp),
+                        style = Type.command.copy(textDirection = TextDirection.Ltr, textAlign = TextAlign.Left),
+                        color = p.text
                     )
                 }
             }
         }
-        if (isLong) {
-            TextButton(onClick = { expanded = !expanded }) {
-                Text(
-                    text = if (expanded) "طوي" else "عرض الكل · ${lines.size} سطر",
-                    fontSize = 12.sp,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
+        Spacer(modifier = Modifier.height(8.dp))
+        Box(modifier = Modifier.height(48.dp), contentAlignment = Alignment.CenterStart) {
+            when {
+                turn.running -> OutlinedButton(
+                    onClick = { onStop(turn.id) },
+                    shape = RoundedCornerShape(20.dp),
+                    border = BorderStroke(1.dp, p.outline),
+                    contentPadding = PaddingValues(horizontal = 18.dp),
+                    modifier = Modifier.height(40.dp)
+                ) {
+                    CircularProgressIndicator(
+                        modifier = Modifier.size(14.dp),
+                        color = p.accent,
+                        strokeWidth = 2.dp
+                    )
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text("وقّف", style = Type.button, color = p.text)
+                }
+
+                turn.exitCode != null -> OutlinedButton(
+                    onClick = { onRun(turn.id, command) },
+                    shape = RoundedCornerShape(20.dp),
+                    border = BorderStroke(1.dp, p.outline),
+                    contentPadding = PaddingValues(horizontal = 18.dp),
+                    modifier = Modifier.height(40.dp)
+                ) {
+                    Text("عاود شغّل", style = Type.button, color = p.text)
+                }
+
+                else -> Button(
+                    onClick = { onRun(turn.id, command) },
+                    shape = RoundedCornerShape(20.dp),
+                    colors = ButtonDefaults.buttonColors(containerColor = p.accent, contentColor = p.onAccent),
+                    contentPadding = PaddingValues(horizontal = 22.dp),
+                    modifier = Modifier.height(40.dp)
+                ) {
+                    Text("شغّل", style = Type.button)
+                }
             }
         }
     }
 }
 
-private fun summaryOf(lines: List<String>): String {
-    val first = lines.firstOrNull { it.isNotBlank() }?.trim().orEmpty()
-    val head = if (first.length > 52) first.take(52) + "…" else first
-    return if (lines.size > 1) "$head  ·  ${lines.size} سطر" else head
-}
-
 @Composable
-private fun Composer(value: String, onValueChange: (String) -> Unit, busy: Boolean, onSend: () -> Unit) {
-    Row(
-        modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 10.dp),
-        verticalAlignment = Alignment.Bottom
-    ) {
-        Surface(
-            color = MaterialTheme.colorScheme.surfaceVariant,
-            shape = RoundedCornerShape(24.dp),
-            modifier = Modifier.weight(1f)
-        ) {
-            TextField(
-                value = value,
-                onValueChange = onValueChange,
-                modifier = Modifier.fillMaxWidth(),
-                placeholder = { Text("شنو بغيتي ندير؟", fontSize = 15.sp) },
-                maxLines = 5,
-                textStyle = TextStyle(fontSize = 16.sp, textDirection = TextDirection.Content),
-                colors = TextFieldDefaults.colors(
-                    focusedContainerColor = Color.Transparent,
-                    unfocusedContainerColor = Color.Transparent,
-                    disabledContainerColor = Color.Transparent,
-                    focusedIndicatorColor = Color.Transparent,
-                    unfocusedIndicatorColor = Color.Transparent,
-                    disabledIndicatorColor = Color.Transparent
-                ),
-                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
-                keyboardActions = KeyboardActions(onSend = { onSend() })
+private fun OutputBlock(turnId: Long, output: String, ok: Boolean) {
+    val p = LocalPalette.current
+    val lines = output.lines()
+    val more = lines.size > 8
+    var expanded by remember(turnId) { mutableStateOf(false) }
+    val shown = if (more && !expanded) lines.take(8).joinToString("\n") else output
+
+    Surface(color = p.codeSurface, shape = RoundedCornerShape(16.dp), modifier = Modifier.fillMaxWidth()) {
+        Column(modifier = Modifier.fillMaxWidth().padding(start = 14.dp, end = 14.dp, top = 10.dp, bottom = 12.dp)) {
+            Text(
+                text = if (ok) "تم" else "ما خدمش",
+                style = Type.caption,
+                color = if (ok) p.accent else p.error
             )
-        }
-        Spacer(modifier = Modifier.width(8.dp))
-        FilledIconButton(
-            onClick = onSend,
-            enabled = !busy && value.isNotBlank(),
-            modifier = Modifier.size(46.dp)
-        ) {
-            Text("↑", fontSize = 20.sp, fontWeight = FontWeight.Bold)
+            Spacer(modifier = Modifier.height(6.dp))
+            SelectionContainer {
+                Text(
+                    text = shown,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(max = 360.dp)
+                        .verticalScroll(rememberScrollState()),
+                    style = Type.command.copy(textDirection = TextDirection.Ltr, textAlign = TextAlign.Left),
+                    color = p.text
+                )
+            }
+            if (more) {
+                TextButton(
+                    onClick = { expanded = !expanded },
+                    contentPadding = PaddingValues(horizontal = 0.dp),
+                    modifier = Modifier.height(32.dp)
+                ) {
+                    Text(if (expanded) "طوي" else "شوف كلشي", style = Type.caption, color = p.accent)
+                }
+            }
         }
     }
 }
 
 @Composable
+private fun LoadingRow(slow: Boolean) {
+    val p = LocalPalette.current
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        PulsingDot(color = p.secondary)
+        if (slow) {
+            Spacer(modifier = Modifier.width(10.dp))
+            Text("باقي كنفكر…", style = Type.caption, color = p.secondary)
+        }
+    }
+}
+
+@Composable
+private fun PulsingDot(color: Color) {
+    val transition = rememberInfiniteTransition(label = "dot")
+    val alpha by transition.animateFloat(
+        initialValue = 0.25f,
+        targetValue = 1f,
+        animationSpec = infiniteRepeatable(animation = tween(700), repeatMode = RepeatMode.Reverse),
+        label = "alpha"
+    )
+    Box(modifier = Modifier.size(8.dp).alpha(alpha).background(color, CircleShape))
+}
+
+@Composable
+private fun InputBar(value: String, onValueChange: (String) -> Unit, busy: Boolean, onSend: () -> Unit) {
+    val p = LocalPalette.current
+    val canSend = !busy && value.isNotBlank()
+
+    Row(modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 10.dp)) {
+        Surface(
+            color = p.surface,
+            shape = RoundedCornerShape(26.dp),
+            modifier = Modifier.weight(1f).heightIn(min = 52.dp)
+        ) {
+            Row(
+                modifier = Modifier.padding(start = 16.dp, end = 6.dp, top = 6.dp, bottom = 6.dp),
+                verticalAlignment = Alignment.Bottom
+            ) {
+                Box(modifier = Modifier.weight(1f).padding(vertical = 10.dp)) {
+                    if (value.isEmpty()) {
+                        Text(
+                            text = "شنو بغيتي ندير؟",
+                            style = Type.body,
+                            color = p.secondary,
+                            maxLines = 1
+                        )
+                    }
+                    BasicTextField(
+                        value = value,
+                        onValueChange = onValueChange,
+                        modifier = Modifier.fillMaxWidth(),
+                        textStyle = Type.body.copy(color = p.text, textDirection = TextDirection.Content),
+                        cursorBrush = SolidColor(p.accent),
+                        maxLines = 5,
+                        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
+                        keyboardActions = KeyboardActions(onSend = { onSend() })
+                    )
+                }
+                Spacer(modifier = Modifier.width(8.dp))
+                Box(
+                    modifier = Modifier
+                        .size(40.dp)
+                        .background(if (canSend) p.accent else p.outline, CircleShape)
+                        .clickable(enabled = canSend) { onSend() },
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(
+                        text = "↑",
+                        fontSize = 18.sp,
+                        color = if (canSend) p.onAccent else p.secondary
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ConfirmDialog(command: String, onConfirm: () -> Unit, onDismiss: () -> Unit) {
+    val p = LocalPalette.current
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("هاد الأمر ماشي غير قراية", style = Type.topBar, color = p.text) },
+        text = {
+            Column {
+                Text(
+                    "يمكن يبدل ولا يمسح شي حاجة. راجعو قبل ما تشغلو.",
+                    style = Type.caption,
+                    color = p.secondary
+                )
+                Spacer(modifier = Modifier.height(10.dp))
+                Surface(color = p.codeSurface, shape = RoundedCornerShape(12.dp)) {
+                    Text(
+                        text = forDisplay(command),
+                        modifier = Modifier.padding(12.dp),
+                        style = Type.command.copy(textDirection = TextDirection.Ltr, textAlign = TextAlign.Left),
+                        color = p.text
+                    )
+                }
+            }
+        },
+        confirmButton = {
+            Button(
+                onClick = onConfirm,
+                colors = ButtonDefaults.buttonColors(containerColor = p.accent, contentColor = p.onAccent)
+            ) {
+                Text("شغّل", style = Type.button)
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) { Text("إلغاء", style = Type.button, color = p.secondary) }
+        }
+    )
+}
+
+@Composable
 private fun SettingsDialog(prefs: Prefs, onDismiss: () -> Unit, onSaved: () -> Unit) {
+    val p = LocalPalette.current
     var key by remember { mutableStateOf(prefs.apiKey) }
     var model by remember { mutableStateOf(prefs.model) }
     var auto by remember { mutableStateOf(prefs.autoRun) }
 
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text("الإعدادات") },
+        title = { Text("الإعدادات", style = Type.topBar, color = p.text) },
         text = {
             Column(modifier = Modifier.verticalScroll(rememberScrollState())) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text("التشغيل التلقائي", modifier = Modifier.weight(1f), fontSize = 15.sp)
+                    Text("التشغيل التلقائي", style = Type.body, color = p.text, modifier = Modifier.weight(1f))
                     Switch(checked = auto, onCheckedChange = { auto = it })
                 }
                 Text(
-                    "إلا كان مفتوح، الأمر كيتنفذ بوحدو من بعد ما يجي، بلا ما تضغط على زر التشغيل.",
-                    fontSize = 12.sp,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                    "إلا كان مفتوح، الأمر كيتنفذ بوحدو من بعد ما يجي. الأوامر اللي ماشي غير قراية كيسولك قبل.",
+                    style = Type.caption,
+                    color = p.secondary
                 )
                 Spacer(modifier = Modifier.height(16.dp))
                 OutlinedTextField(
                     value = key,
                     onValueChange = { key = it },
-                    label = { Text("مفتاح Gemini (اختياري)") },
+                    label = { Text("مفتاح Gemini (اختياري)", style = Type.caption) },
+                    textStyle = Type.body,
                     singleLine = true,
                     visualTransformation = PasswordVisualTransformation(),
                     modifier = Modifier.fillMaxWidth()
                 )
                 Text(
                     "خليه خاوي وغادي يخدم التطبيق بالسيرفرات المجانية بلا مفتاح. إلا كانو مشغولين، المفتاح هو الحل الأخير.",
-                    fontSize = 12.sp,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                    style = Type.caption,
+                    color = p.secondary
                 )
                 Spacer(modifier = Modifier.height(12.dp))
                 OutlinedTextField(
                     value = model,
                     onValueChange = { model = it },
-                    label = { Text("موديل Gemini") },
+                    label = { Text("موديل Gemini", style = Type.caption) },
+                    textStyle = Type.body,
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth()
                 )
@@ -564,10 +727,10 @@ private fun SettingsDialog(prefs: Prefs, onDismiss: () -> Unit, onSaved: () -> U
                 prefs.autoRun = auto
                 onSaved()
                 onDismiss()
-            }) { Text("حفظ") }
+            }) { Text("حفظ", style = Type.button, color = p.accent) }
         },
         dismissButton = {
-            TextButton(onClick = onDismiss) { Text("إلغاء") }
+            TextButton(onClick = onDismiss) { Text("إلغاء", style = Type.button, color = p.secondary) }
         }
     )
 }
