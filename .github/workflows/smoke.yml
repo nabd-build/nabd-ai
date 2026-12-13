@@ -1,8 +1,8 @@
 name: smoke
 
 # Real-runtime check on a headless Android emulator: install the published APK, launch it,
-# render the chat, and send one benign message. Automatic shell execution is switched OFF
-# before the first launch, so the app can show a command but never run one here.
+# render the chat, and send one benign message. Automatic shell execution does not exist in
+# the app any more, so nothing can run on its own here even if a stray tap lands somewhere.
 on:
   workflow_dispatch:
     inputs:
@@ -14,7 +14,7 @@ on:
 jobs:
   smoke:
     runs-on: ubuntu-latest
-    timeout-minutes: 45
+    timeout-minutes: 40
     steps:
       - uses: actions/checkout@v4
 
@@ -24,6 +24,7 @@ jobs:
           mkdir -p smoke
           curl -sSL -o smoke/app.apk "${{ github.event.inputs.apk_url || 'https://github.com/nabd-build/nabd-ai/releases/latest/download/nabd-ai.apk' }}"
           ls -l smoke/app.apk
+          sha256sum smoke/app.apk
 
       - name: Enable KVM
         run: |
@@ -36,22 +37,59 @@ jobs:
         run: |
           set -euo pipefail
           SDK="${ANDROID_SDK_ROOT:-$ANDROID_HOME}"
+          echo "SDK=$SDK"
           yes | "$SDK/cmdline-tools/latest/bin/sdkmanager" --licenses > /dev/null 2>&1 || true
           "$SDK/cmdline-tools/latest/bin/sdkmanager" --install "system-images;android-34;google_apis;x86_64" "emulator" "platform-tools" > /dev/null
+          ls -l "$SDK/emulator/emulator"
           "$SDK/cmdline-tools/latest/bin/avdmanager" create avd -n smoke -k "system-images;android-34;google_apis;x86_64" -d pixel_5 --force < /dev/null
+          "$SDK/cmdline-tools/latest/bin/avdmanager" list avd
 
       - name: Boot the emulator and run the smoke test
         run: |
           set -uo pipefail
           SDK="${ANDROID_SDK_ROOT:-$ANDROID_HOME}"
           export PATH="$SDK/platform-tools:$SDK/emulator:$PATH"
-          "$SDK/emulator/emulator" -avd smoke -no-window -no-audio -no-boot-anim \
-            -gpu swiftshader_indirect -no-snapshot -camera-back none -camera-front none &
-          adb wait-for-device
-          for i in $(seq 1 120); do
-            if [ "$(adb shell getprop sys.boot_completed 2>/dev/null | tr -d '\r')" = "1" ]; then break; fi
-            sleep 3
+          EMU_LOG=smoke/emulator.log
+          if [ ! -x "$SDK/emulator/emulator" ]; then
+            echo "::error::emulator binary missing at $SDK/emulator/emulator"
+            exit 1
+          fi
+
+          echo "== start the emulator"
+          nohup "$SDK/emulator/emulator" -avd smoke -no-window -no-audio -no-boot-anim \
+            -gpu swiftshader_indirect -no-snapshot -camera-back none -camera-front none \
+            > "$EMU_LOG" 2>&1 &
+          EMU_PID=$!
+          echo "emulator pid $EMU_PID"
+
+          echo "== wait for adb"
+          if ! timeout 240 adb wait-for-device; then
+            echo "::error::no adb device within 240s"
+            tail -80 "$EMU_LOG" || true
+            adb devices || true
+            exit 1
+          fi
+
+          echo "== wait for boot_completed"
+          BOOTED=0
+          for i in $(seq 1 90); do
+            if ! kill -0 "$EMU_PID" 2>/dev/null; then
+              echo "::error::emulator process died during boot"
+              tail -80 "$EMU_LOG" || true
+              exit 1
+            fi
+            STATE=$(adb shell getprop sys.boot_completed 2>/dev/null | tr -d '\r')
+            if [ "$STATE" = "1" ]; then BOOTED=1; break; fi
+            sleep 5
           done
+          if [ "$BOOTED" != "1" ]; then
+            echo "::error::boot_completed never reached"
+            tail -80 "$EMU_LOG" || true
+            exit 1
+          fi
+          echo "booted"
+          adb shell getprop ro.build.version.release || true
+          adb shell wm size || true
           adb shell settings put global window_animation_scale 0 || true
           adb shell settings put global transition_animation_scale 0 || true
           adb shell settings put global animator_duration_scale 0 || true
@@ -60,30 +98,14 @@ jobs:
           echo "== install"
           adb install -r smoke/app.apk
           adb shell pm list packages | grep nabd || true
+          adb shell dumpsys package com.nabd.ai | grep -E "versionName|versionCode" | head -3
 
-          echo "== first launch (creates the preferences file)"
+          echo "== first launch"
           adb shell am start -n com.nabd.ai/.MainActivity
-          sleep 12
+          sleep 15
           adb exec-out screencap -p > smoke/01-launch.png
 
-          echo "== switch automatic execution OFF before anything else"
-          adb shell am force-stop com.nabd.ai
-          adb shell "run-as com.nabd.ai mkdir -p shared_prefs"
-          adb shell "run-as com.nabd.ai sh -c 'cat > shared_prefs/nabd_prefs.xml'" <<'XML'
-          <?xml version='1.0' encoding='utf-8' standalone='yes' ?>
-          <map>
-              <boolean name="auto_run" value="false" />
-              <boolean name="confirm_destructive" value="true" />
-          </map>
-          XML
-          adb shell "run-as com.nabd.ai cat shared_prefs/nabd_prefs.xml"
-
-          echo "== relaunch with auto-run off"
-          adb shell am start -n com.nabd.ai/.MainActivity
-          sleep 10
-          adb exec-out screencap -p > smoke/02-relaunch.png
-
-          echo "== find the input field from the live UI, not from guessed coordinates"
+          echo "== send one benign message"
           adb shell uiautomator dump /sdcard/ui.xml >/dev/null 2>&1 || true
           adb shell cat /sdcard/ui.xml > smoke/ui-before.xml 2>/dev/null || true
           BOUNDS=$(grep -o 'class="android.widget.EditText"[^>]*bounds="[^"]*"' smoke/ui-before.xml | grep -o 'bounds="[^"]*"' | head -1 | sed 's/bounds="//;s/"//')
@@ -91,29 +113,27 @@ jobs:
           if [ -n "${BOUNDS:-}" ]; then
             X=$(echo "$BOUNDS" | awk -F'[][,]+' '{print int(($2+$4)/2)}')
             Y=$(echo "$BOUNDS" | awk -F'[][,]+' '{print int(($3+$5)/2)}')
-            echo "tapping $X $Y"
+            echo "tap $X $Y"
             adb shell input tap "$X" "$Y"
             sleep 2
-          else
-            adb shell input tap 540 2180
-            sleep 2
           fi
-
-          echo "== send one benign message (no shell command is executed: auto-run is off)"
-          adb shell input text "say%ssalam%sand%snothing%selse"
+          adb shell input text "salam%schno%skayen"
           sleep 2
           adb shell uiautomator dump /sdcard/ui2.xml >/dev/null 2>&1 || true
           adb shell cat /sdcard/ui2.xml > smoke/ui-typed.xml 2>/dev/null || true
+          adb exec-out screencap -p > smoke/02-typed.png
           adb shell input keyevent 66
           sleep 30
           adb exec-out screencap -p > smoke/03-chat.png
-          sleep 20
+          sleep 25
           adb exec-out screencap -p > smoke/04-chat-later.png
 
-          echo "== logcat"
+          echo "== evidence"
           adb logcat -d -v time > smoke/logcat.txt || true
-          grep -iE "nabd|AndroidRuntime|FATAL" smoke/logcat.txt | tail -60 || true
+          grep -iE "nabd|AndroidRuntime|FATAL" smoke/logcat.txt | tail -80 || true
           adb shell dumpsys activity activities | grep -i "com.nabd.ai" | head -5 || true
+          adb shell pidof com.nabd.ai || echo "process not running"
+          adb emu kill || true
 
       - name: Upload the evidence
         if: always()
