@@ -109,6 +109,19 @@ class ScreenshotTest {
     }
 
     @Test
+    fun empty() {
+        paparazzi.snapshot {
+            Frame {
+                TopBar(scrolled = false, onSettings = {})
+                StatusStrip(toolsReady = true, allFiles = true)
+                Column(modifier = Modifier.fillMaxWidth().padding(top = 16.dp)) {
+                    EmptyState(onPick = {})
+                }
+            }
+        }
+    }
+
+    @Test
     fun videoStage() {
         paparazzi.snapshot {
             Frame {
@@ -129,7 +142,7 @@ class ScreenshotTest {
         paparazzi.snapshot {
             Frame {
                 SettingsBody(
-                    version = "1.6.1",
+                    version = "1.7",
                     toolsReady = true,
                     toolsBusy = false,
                     toolsNote = null,

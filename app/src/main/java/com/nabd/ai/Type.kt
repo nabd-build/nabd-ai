@@ -27,16 +27,24 @@ object Type {
         fontFamily = ArabicFamily, fontWeight = FontWeight.Normal,
         fontSize = 16.sp, lineHeight = 26.sp, letterSpacing = 0.sp
     )
+    val userBody = TextStyle(
+        fontFamily = ArabicFamily, fontWeight = FontWeight.Normal,
+        fontSize = 15.sp, lineHeight = 24.sp, letterSpacing = 0.sp
+    )
+    val heading = TextStyle(
+        fontFamily = ArabicFamily, fontWeight = FontWeight.SemiBold,
+        fontSize = 20.sp, lineHeight = 28.sp, letterSpacing = 0.sp
+    )
     val button = TextStyle(
-        fontFamily = ArabicFamily, fontWeight = FontWeight.Medium,
+        fontFamily = ArabicFamily, fontWeight = FontWeight.SemiBold,
         fontSize = 14.sp, lineHeight = 20.sp, letterSpacing = 0.sp
     )
     val command = TextStyle(
         fontFamily = MonoFamily, fontWeight = FontWeight.Normal,
-        fontSize = 14.sp, lineHeight = 22.sp, letterSpacing = 0.sp
+        fontSize = 13.sp, lineHeight = 19.sp, letterSpacing = 0.sp
     )
     val caption = TextStyle(
         fontFamily = ArabicFamily, fontWeight = FontWeight.Normal,
-        fontSize = 13.sp, lineHeight = 20.sp, letterSpacing = 0.sp
+        fontSize = 12.sp, lineHeight = 17.sp, letterSpacing = 0.sp
     )
 }

@@ -675,9 +675,15 @@ internal fun EmptyState(onPick: (String) -> Unit) {
     val p = LocalPalette.current
     Column(modifier = Modifier.fillMaxWidth().padding(top = 24.dp)) {
         Text(
-            text = "اكتب طلبك، والتطبيق كيحولو لأمر ديال الشل.",
-            style = Type.headline,
+            text = "شنو بغيتي ندير ليك؟",
+            style = Type.heading,
             color = p.text
+        )
+        Spacer(modifier = Modifier.height(6.dp))
+        Text(
+            text = "كتب طلبك بالدارجة، وأنا كنحوّلو لأمر ونشرح ليك قبل ما يتنفذ.",
+            style = Type.caption,
+            color = p.secondary
         )
         Spacer(modifier = Modifier.height(20.dp))
         for (sample in SAMPLES) {
@@ -727,19 +733,19 @@ internal fun TurnRow(
             horizontalArrangement = Arrangement.Start
         ) {
             Surface(
-                color = p.surface,
-                shape = RoundedCornerShape(20.dp),
+                color = p.bubble,
+                shape = RoundedCornerShape(18.dp),
                 modifier = Modifier.widthIn(max = 300.dp)
             ) {
                 Text(
                     text = turn.text,
                     modifier = Modifier
-                        .padding(horizontal = 16.dp, vertical = 10.dp)
+                        .padding(horizontal = 12.dp, vertical = 10.dp)
                         .combinedClickable(
                             onClick = {},
                             onLongClick = { copyRaw(context, turn.text) }
                         ),
-                    style = Type.body.copy(textDirection = TextDirection.Rtl),
+                    style = Type.userBody.copy(textDirection = TextDirection.Rtl),
                     color = p.text
                 )
             }
@@ -879,7 +885,7 @@ internal fun CommandModule(
             modifier = Modifier.fillMaxWidth().clickable { expanded = true }
         ) {
             Row(
-                modifier = Modifier.fillMaxWidth().height(40.dp).padding(horizontal = 12.dp),
+                modifier = Modifier.fillMaxWidth().height(48.dp).padding(horizontal = 14.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Text("الأمر", style = Type.caption, color = p.secondary)
@@ -1086,7 +1092,7 @@ private fun InputBar(value: String, onValueChange: (String) -> Unit, busy: Boole
                 Spacer(modifier = Modifier.width(8.dp))
                 Box(
                     modifier = Modifier
-                        .size(46.dp)
+                        .size(52.dp)
                         .background(if (canSend) p.accent else p.outline, CircleShape)
                         .clickable(enabled = canSend) { onSend() },
                     contentAlignment = Alignment.Center

@@ -12,8 +12,10 @@ class Prefs(context: Context) : ModelCache {
             sp.edit().putString("gemini_key", value).apply()
         }
 
+    // Off by default in the redesigned build: the app may show a command, but nothing runs
+    // on its own until the user turns this on.
     var autoRun: Boolean
-        get() = sp.getBoolean("auto_run", true)
+        get() = sp.getBoolean("auto_run", false)
         set(value) {
             sp.edit().putBoolean("auto_run", value).apply()
         }

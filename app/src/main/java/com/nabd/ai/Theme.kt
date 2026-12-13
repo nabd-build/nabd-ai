@@ -12,6 +12,7 @@ data class Palette(
     val background: Color,
     val surface: Color,
     val codeSurface: Color,
+    val bubble: Color,
     val text: Color,
     val secondary: Color,
     val outline: Color,
@@ -21,27 +22,29 @@ data class Palette(
 )
 
 val LightPalette = Palette(
-    background = Color(0xFFFFFFFF),
-    surface = Color(0xFFF2F2F2),
-    codeSurface = Color(0xFFF7F7F7),
-    text = Color(0xFF171717),
-    secondary = Color(0xFF5D5D5D),
-    outline = Color(0xFFE3E3E3),
-    accent = Color(0xFF0F6B5C),
+    background = Color(0xFFF6F7F5),
+    surface = Color(0xFFFFFFFF),
+    codeSurface = Color(0xFFEDF0EE),
+    bubble = Color(0xFFE4EFEB),
+    text = Color(0xFF141715),
+    secondary = Color(0xFF59635F),
+    outline = Color(0xFFDCE2DE),
+    accent = Color(0xFF176B56),
     onAccent = Color(0xFFFFFFFF),
     error = Color(0xFFB3261E)
 )
 
 val DarkPalette = Palette(
-    background = Color(0xFF171717),
-    surface = Color(0xFF2A2A2A),
-    codeSurface = Color(0xFF0E0E0E),
-    text = Color(0xFFECECEC),
-    secondary = Color(0xFFA8A8A8),
-    outline = Color(0xFF383838),
-    accent = Color(0xFF5FD0B8),
-    onAccent = Color(0xFF171717),
-    error = Color(0xFFF2B8B5)
+    background = Color(0xFF121416),
+    surface = Color(0xFF1B1F22),
+    codeSurface = Color(0xFF20262A),
+    bubble = Color(0xFF29343A),
+    text = Color(0xFFEDF1F2),
+    secondary = Color(0xFFA6AFB3),
+    outline = Color(0xFF343A3E),
+    accent = Color(0xFF83C9B5),
+    onAccent = Color(0xFF0E1512),
+    error = Color(0xFFFF7777)
 )
 
 val LocalPalette = staticCompositionLocalOf { LightPalette }
