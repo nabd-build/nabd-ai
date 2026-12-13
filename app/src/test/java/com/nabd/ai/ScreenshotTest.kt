@@ -151,7 +151,7 @@ class ScreenshotTest {
         paparazzi.snapshot {
             Frame {
                 SettingsBody(
-                    version = "1.7.1",
+                    version = "1.8",
                     toolsReady = true,
                     toolsBusy = false,
                     toolsNote = null,
@@ -166,8 +166,6 @@ class ScreenshotTest {
                     keyHelper = "هاد المفتاح ديال Groq.",
                     model = "",
                     onModel = {},
-                    auto = true,
-                    onAuto = {},
                     confirm = true,
                     onConfirm = {}
                 )

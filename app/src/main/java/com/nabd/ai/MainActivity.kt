@@ -164,7 +164,7 @@ class MainActivity : ComponentActivity() {
 @Composable
 private fun App(shared: String?, onConsumeShared: () -> Unit) {
     val context = LocalContext.current
-    val prefs = remember { Prefs(context).also { it.resetAutoRunOnce() } }
+    val prefs = remember { Prefs(context) }
     val scope = rememberCoroutineScope()
     val turns = remember { mutableStateListOf<Turn>() }
     val jobs = remember { mutableMapOf<Long, Shell.Job>() }
@@ -184,7 +184,6 @@ private fun App(shared: String?, onConsumeShared: () -> Unit) {
     var slow by remember { mutableStateOf(false) }
     var showSettings by remember { mutableStateOf(false) }
     var pending by remember { mutableStateOf<Pair<Long, String>?>(null) }
-    var autoRun by remember { mutableStateOf(prefs.autoRun) }
     var nextId by remember { mutableStateOf(1L) }
 
     var videoStageId by remember { mutableStateOf<Long?>(null) }
@@ -347,7 +346,6 @@ private fun App(shared: String?, onConsumeShared: () -> Unit) {
         val key = prefs.apiKey
         val model = prefs.model
         val groqModel = prefs.groqModel
-        val auto = prefs.autoRun
         scope.launch {
             val searches = ArrayList<Pair<String, List<Search.Item>>>()
             try {
@@ -381,8 +379,6 @@ private fun App(shared: String?, onConsumeShared: () -> Unit) {
                 )
                 notice = null
                 busy = false
-                val command = result.command
-                if (auto && command != null) requestRun(id, command)
             } catch (e: Llm.LlmException) {
                 for ((query, items) in searches) {
                     turns.add(Turn(id = nextId++, kind = Kind.SEARCH, text = query, items = items))
@@ -479,13 +475,11 @@ private fun App(shared: String?, onConsumeShared: () -> Unit) {
             initialKey = prefs.apiKey,
             initialGeminiModel = prefs.model,
             initialGroqModel = prefs.groqModel,
-            initialAutoRun = prefs.autoRun,
             initialConfirmDestructive = prefs.confirmDestructive,
-            onSave = { k, gm, gr, au, cf ->
+            onSave = { k, gm, gr, cf ->
                 prefs.apiKey = k
                 prefs.model = gm
                 prefs.groqModel = gr
-                prefs.autoRun = au
                 prefs.confirmDestructive = cf
             },
             version = remember {
@@ -500,7 +494,7 @@ private fun App(shared: String?, onConsumeShared: () -> Unit) {
             onInstallTools = { installTools() },
             onOpenAllFiles = { openAllFilesSettings(context) },
             onDismiss = { showSettings = false },
-            onSaved = { autoRun = prefs.autoRun }
+            onSaved = {}
         )
     }
 
@@ -1151,9 +1145,8 @@ internal fun SettingsDialog(
     initialKey: String,
     initialGeminiModel: String,
     initialGroqModel: String,
-    initialAutoRun: Boolean,
     initialConfirmDestructive: Boolean,
-    onSave: (String, String, String, Boolean, Boolean) -> Unit,
+    onSave: (String, String, String, Boolean) -> Unit,
     version: String,
     toolsReady: Boolean,
     toolsBusy: Boolean,
@@ -1169,7 +1162,6 @@ internal fun SettingsDialog(
     var showKey by remember { mutableStateOf(false) }
     var geminiModel by remember { mutableStateOf(initialGeminiModel) }
     var groqModel by remember { mutableStateOf(initialGroqModel) }
-    var auto by remember { mutableStateOf(initialAutoRun) }
     var confirm by remember { mutableStateOf(initialConfirmDestructive) }
     val trimmed = key.trim()
     val isGroq = trimmed.startsWith("gsk_")
@@ -1202,15 +1194,13 @@ internal fun SettingsDialog(
                 keyHelper = keyHelper,
                 model = if (isGroq) groqModel else geminiModel,
                 onModel = { if (isGroq) groqModel = it else geminiModel = it },
-                auto = auto,
-                onAuto = { auto = it },
                 confirm = confirm,
                 onConfirm = { confirm = it }
             )
         },
         confirmButton = {
             TextButton(onClick = {
-                onSave(key.trim(), geminiModel.trim(), groqModel.trim(), auto, confirm)
+                onSave(key.trim(), geminiModel.trim(), groqModel.trim(), confirm)
                 onSaved()
                 onDismiss()
             }) { Text("حفظ", style = Type.button, color = p.accent) }
@@ -1238,8 +1228,6 @@ internal fun SettingsBody(
     keyHelper: String,
     model: String,
     onModel: (String) -> Unit,
-    auto: Boolean,
-    onAuto: (Boolean) -> Unit,
     confirm: Boolean,
     onConfirm: (Boolean) -> Unit
 ) {
@@ -1291,22 +1279,18 @@ internal fun SettingsBody(
                 Spacer(modifier = Modifier.height(18.dp))
                 Text("التنفيذ", style = Type.topBar, color = p.text)
                 Spacer(modifier = Modifier.height(6.dp))
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text("التشغيل التلقائي", style = Type.body, color = p.text, modifier = Modifier.weight(1f))
-                    Switch(checked = auto, onCheckedChange = onAuto)
-                }
                 Text(
-                    "إلا كان مفتوح، الأمر كيتنفذ بوحدو من بعد ما يجي.",
+                    "كل أمر كيتعرض ليك قبل. ما كاين حتى أمر كيتنفذ بوحدو.",
                     style = Type.caption,
                     color = p.secondary
                 )
-                Spacer(modifier = Modifier.height(8.dp))
+                Spacer(modifier = Modifier.height(10.dp))
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Text("سولني قبل ما نمسح ولا نبدل", style = Type.body, color = p.text, modifier = Modifier.weight(1f))
                     Switch(checked = confirm, onCheckedChange = onConfirm)
                 }
                 Text(
-                    "غير الأوامر اللي كتمسح ولا كتبدل ملفات، حتى إلا كان التشغيل التلقائي مفتوح.",
+                    "غير الأوامر اللي كتمسح ولا كتبدل ملفات، كنسولك قبل.",
                     style = Type.caption,
                     color = p.secondary
                 )
