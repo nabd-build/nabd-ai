@@ -21,6 +21,7 @@ object Llm {
 
     private const val TAG = "nabd-llm"
     private const val GROQ_URL = "https://api.groq.com/openai/v1/chat/completions"
+    private const val GROQ_MODELS_URL = "https://api.groq.com/openai/v1/models"
     private const val GEMINI_BASE = "https://generativelanguage.googleapis.com/v1beta/models/"
 
     private val FREE_ENDPOINTS = listOf(
@@ -45,20 +46,23 @@ object Llm {
         geminiModel: String,
         groqModel: String,
         history: List<Pair<String, String>>,
-        prompt: String
+        prompt: String,
+        cache: ModelCache
     ): Result {
         val k = key.trim()
         val attempts = ArrayList<Attempt>()
         when {
             k.startsWith("gsk_") -> {
-                if (groqModel.isNotBlank()) {
-                    attempts.add(Attempt("Groq") { callGroq(k, groqModel.trim(), history, prompt) })
+                val model = resolveGroqModel(k, groqModel, cache)
+                if (model.isNotBlank()) {
+                    attempts.add(Attempt("Groq") { callGroq(k, model, history, prompt) })
                 } else {
-                    Log.w(TAG, "groq key present but no model id set; skipping to the keyless chain")
+                    Log.w(TAG, "no groq model available; using the keyless chain")
                 }
             }
             k.startsWith("AIza") -> {
-                attempts.add(Attempt("Gemini") { callGemini(k, geminiModel, history, prompt) })
+                val model = geminiModel.trim().ifBlank { cache.geminiModel().orEmpty() }
+                attempts.add(Attempt("Gemini") { callGemini(k, model, history, prompt, cache) })
             }
             k.isNotEmpty() -> {
                 Log.w(TAG, "unrecognised key prefix; using the keyless chain")
@@ -93,6 +97,92 @@ object Llm {
             "السيرفرات المجانية مشغولة دابا. عاود المحاولة، ولا زيد مفتاح Gemini ولا Groq فالإعدادات كحل أخير.",
             rateLimited = true
         )
+    }
+
+    // ---------- model discovery, so a retired id never breaks the app ----------
+
+    private fun resolveGroqModel(key: String, configured: String, cache: ModelCache): String {
+        val typed = configured.trim()
+        if (typed.isNotEmpty()) return typed
+        val cached = cache.groqModel().orEmpty()
+        if (cached.isNotEmpty()) return cached
+        val found = discoverGroqModel(key)
+        if (found != null) {
+            cache.saveGroqModel(found)
+            Log.i(TAG, "discovered groq model " + found)
+            return found
+        }
+        return ""
+    }
+
+    private fun discoverGroqModel(key: String): String? {
+        val headers = HashMap<String, String>()
+        headers["Authorization"] = "Bearer " + key
+        val res = get(GROQ_MODELS_URL, headers)
+        if (res.first !in 200..299) {
+            Log.w(TAG, "groq models HTTP " + res.first)
+            return null
+        }
+        val data = try {
+            JSONObject(res.second).optJSONArray("data")
+        } catch (e: Exception) {
+            null
+        } ?: return null
+        val ids = ArrayList<String>()
+        for (i in 0 until data.length()) {
+            val id = data.getJSONObject(i).optString("id", "")
+            if (id.isNotBlank()) ids.add(id)
+        }
+        if (ids.isEmpty()) return null
+        return ids.filter { chatScore(it) > 0 }.maxByOrNull { chatScore(it) }
+            ?: ids.firstOrNull { chatScore(it) >= 0 }
+    }
+
+    /** Higher is better; negative means not a chat model at all. */
+    private fun chatScore(id: String): Int {
+        val s = id.lowercase()
+        if (s.contains("whisper") || s.contains("tts") || s.contains("guard") ||
+            s.contains("embed") || s.contains("moderation")
+        ) return -1
+        var n = 0
+        if (s.contains("qwen")) n += 4
+        if (s.contains("llama")) n += 3
+        if (s.contains("instruct")) n += 2
+        if (s.contains("chat")) n += 1
+        if (s.contains("70b") || s.contains("8b") || s.contains("32b")) n += 1
+        return n
+    }
+
+    private fun discoverGeminiModel(key: String): String? {
+        val headers = HashMap<String, String>()
+        headers["x-goog-api-key"] = key
+        val res = get("https://generativelanguage.googleapis.com/v1beta/models", headers)
+        if (res.first !in 200..299) {
+            Log.w(TAG, "gemini models HTTP " + res.first)
+            return null
+        }
+        val models = try {
+            JSONObject(res.second).optJSONArray("models")
+        } catch (e: Exception) {
+            null
+        } ?: return null
+        val names = ArrayList<String>()
+        for (i in 0 until models.length()) {
+            val m = models.getJSONObject(i)
+            val name = m.optString("name", "").removePrefix("models/")
+            val methods = m.optJSONArray("supportedGenerationMethods")
+            var canGenerate = false
+            if (methods != null) {
+                for (j in 0 until methods.length()) {
+                    if (methods.getString(j) == "generateContent") canGenerate = true
+                }
+            }
+            if (canGenerate && name.isNotBlank()) names.add(name)
+        }
+        if (names.isEmpty()) return null
+        return names.firstOrNull { it.contains("flash") && it.contains("latest") }
+            ?: names.firstOrNull { it.contains("flash") }
+            ?: names.firstOrNull()
     }
 
     // ---------- OpenAI-compatible providers ----------
@@ -151,7 +241,13 @@ object Llm {
 
     // ---------- Gemini ----------
 
-    private fun callGemini(key: String, model: String, history: List<Pair<String, String>>, prompt: String): String {
+    private fun callGemini(
+        key: String,
+        model: String,
+        history: List<Pair<String, String>>,
+        prompt: String,
+        cache: ModelCache
+    ): String {
         val contents = JSONArray()
         for ((role, text) in history) {
             contents.put(
@@ -177,6 +273,14 @@ object Llm {
         val res = post(GEMINI_BASE + name + ":generateContent", body, headers)
         if (res.first !in 200..299) {
             Log.w(TAG, "gemini HTTP " + res.first)
+            if (res.first == 404) {
+                val found = discoverGeminiModel(key)
+                if (found != null && found != name) {
+                    cache.saveGeminiModel(found)
+                    Log.i(TAG, "discovered gemini model " + found)
+                    return callGemini(key, found, history, prompt, cache)
+                }
+            }
             val msg = when (res.first) {
                 400 -> "الطلب ما تقبلش. يمكن المفتاح خاطي ولا اسم الموديل ماشي صحيح."
                 401, 403 -> "مفتاح Gemini ما مقبولش. تحقق منو فالإعدادات."
@@ -209,6 +313,25 @@ object Llm {
     }
 
     // ---------- shared ----------
+
+    private fun get(urlStr: String, headers: Map<String, String>): Pair<Int, String> {
+        val conn = URL(urlStr).openConnection() as HttpURLConnection
+        return try {
+            conn.requestMethod = "GET"
+            conn.connectTimeout = 20000
+            conn.readTimeout = 30000
+            conn.setRequestProperty("Accept", "application/json")
+            for ((name, value) in headers) conn.setRequestProperty(name, value)
+            val code = conn.responseCode
+            val stream = if (code in 200..299) conn.inputStream else conn.errorStream
+            val text = stream?.bufferedReader()?.use { it.readText() }.orEmpty()
+            code to text
+        } catch (e: Exception) {
+            0 to ""
+        } finally {
+            conn.disconnect()
+        }
+    }
 
     private fun post(urlStr: String, body: JSONObject, headers: Map<String, String>): Pair<Int, String> {
         val conn = URL(urlStr).openConnection() as HttpURLConnection

@@ -2,7 +2,7 @@ package com.nabd.ai
 
 import android.content.Context
 
-class Prefs(context: Context) {
+class Prefs(context: Context) : ModelCache {
 
     private val sp = context.getSharedPreferences("nabd_prefs", Context.MODE_PRIVATE)
 
@@ -32,6 +32,16 @@ class Prefs(context: Context) {
 
     val usingGemini: Boolean
         get() = apiKey.isNotBlank()
+
+    override fun groqModel(): String? = sp.getString("groq_cache", null)
+    override fun saveGroqModel(id: String) {
+        sp.edit().putString("groq_cache", id).apply()
+    }
+
+    override fun geminiModel(): String? = sp.getString("gemini_cache", null)
+    override fun saveGeminiModel(id: String) {
+        sp.edit().putString("gemini_cache", id).apply()
+    }
 
     companion object {
         const val DEFAULT_MODEL = "gemini-flash-latest"

@@ -187,7 +187,7 @@ private fun App() {
         val auto = prefs.autoRun
         scope.launch {
             try {
-                val result = withContext(Dispatchers.IO) { Llm.ask(key, model, groqModel, history, clean) }
+                val result = withContext(Dispatchers.IO) { Llm.ask(key, model, groqModel, history, clean, prefs) }
                 val id = nextId++
                 turns.add(
                     Turn(

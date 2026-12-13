@@ -1,5 +1,12 @@
 package com.nabd.ai
 
+interface ModelCache {
+    fun groqModel(): String?
+    fun saveGroqModel(id: String)
+    fun geminiModel(): String?
+    fun saveGeminiModel(id: String)
+}
+
 enum class Kind { USER, MODEL, ERROR }
 
 data class Turn(
