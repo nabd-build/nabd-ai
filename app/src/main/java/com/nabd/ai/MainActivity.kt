@@ -762,8 +762,7 @@ internal fun CommandModule(
     val clipboard = LocalClipboardManager.current
     val output = turn.output
     val failed = turn.exitCode != null && turn.exitCode != 0
-    var expanded by remember(turn.id) { mutableStateOf(false) }
-    LaunchedEffect(failed) { if (failed) expanded = true }
+    var expanded by remember(turn.id, failed) { mutableStateOf(failed) }
 
     if (!expanded) {
         val status = when {

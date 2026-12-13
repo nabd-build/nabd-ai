@@ -85,12 +85,35 @@ class ScreenshotTest {
         }
     }
 
+    private val failedTurn = modelTurn.copy(
+        id = 5,
+        command = "ls -la /sdcard/نبد",
+        exitCode = 127,
+        output = "/system/bin/sh: ls: not found\n"
+    )
+
+    @Test
+    fun chatAfterFailure() {
+        paparazzi.snapshot {
+            Frame {
+                TopBar(scrolled = true, onSettings = {})
+                StatusStrip(toolsReady = false, allFiles = false)
+                Column(modifier = Modifier.fillMaxWidth().padding(top = 16.dp)) {
+                    TurnRow(turn = userTurn, isNewest = false, onRun = { _, _ -> }, onStop = {}, onRetry = {})
+                    Column(modifier = Modifier.padding(top = 24.dp)) {
+                        TurnRow(turn = failedTurn, isNewest = true, onRun = { _, _ -> }, onStop = {}, onRetry = {})
+                    }
+                }
+            }
+        }
+    }
+
     @Test
     fun settings() {
         paparazzi.snapshot {
             Frame {
                 SettingsBody(
-                    version = "1.4.1",
+                    version = "1.5.1",
                     toolsReady = true,
                     toolsBusy = false,
                     toolsNote = null,
