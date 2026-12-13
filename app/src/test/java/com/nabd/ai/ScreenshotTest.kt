@@ -109,11 +109,27 @@ class ScreenshotTest {
     }
 
     @Test
+    fun videoStage() {
+        paparazzi.snapshot {
+            Frame {
+                TopBar(scrolled = false, onSettings = {})
+                StatusStrip(toolsReady = true, allFiles = true)
+                Column(modifier = Modifier.fillMaxWidth().padding(top = 16.dp)) {
+                    TurnRow(turn = userTurn.copy(text = "دير ليا فيديو على طنجة"), isNewest = false, onRun = { _, _ -> }, onStop = {}, onRetry = {})
+                    Column(modifier = Modifier.padding(top = 24.dp)) {
+                        StageRow(text = "كنركب المشهد 2 من 4…", onCancel = {})
+                    }
+                }
+            }
+        }
+    }
+
+    @Test
     fun settings() {
         paparazzi.snapshot {
             Frame {
                 SettingsBody(
-                    version = "1.6",
+                    version = "1.6.1",
                     toolsReady = true,
                     toolsBusy = false,
                     toolsNote = null,

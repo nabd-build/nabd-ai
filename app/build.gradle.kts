@@ -12,8 +12,8 @@ android {
         applicationId = "com.nabd.ai"
         minSdk = 24
         targetSdk = 34
-        versionCode = 12
-        versionName = "1.6"
+        versionCode = 13
+        versionName = "1.6.1"
     }
 
     signingConfigs {

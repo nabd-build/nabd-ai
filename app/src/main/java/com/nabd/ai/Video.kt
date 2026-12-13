@@ -104,6 +104,52 @@ object Ffmpeg {
     }
 }
 
+/**
+ * One render at a time, and a way to stop it: the flag is checked between stages and the
+ * running ffmpeg process is killed, so "stop" ends the work instead of waiting it out.
+ */
+object VideoCancel {
+    private val flag = java.util.concurrent.atomic.AtomicBoolean(false)
+
+    @Volatile
+    private var process: Process? = null
+
+    fun reset() {
+        flag.set(false)
+        process = null
+    }
+
+    fun stop() {
+        flag.set(true)
+        try {
+            process?.destroy()
+        } catch (e: Exception) {
+        }
+    }
+
+    fun stopped(): Boolean = flag.get()
+
+    fun attach(running: Process?) {
+        process = running
+    }
+
+    /** Sleep that gives up early when the user stops the render. False means stopped. */
+    fun sleep(millis: Long): Boolean {
+        var left = millis
+        while (left > 0) {
+            if (flag.get()) return false
+            val slice = if (left > 500) 500 else left
+            try {
+                Thread.sleep(slice)
+            } catch (e: InterruptedException) {
+                return false
+            }
+            left -= slice
+        }
+        return !flag.get()
+    }
+}
+
 /** One scene of the plan the model writes: an image prompt and the line to narrate. */
 data class Scene(val image: String, val narration: String)
 
@@ -144,6 +190,8 @@ data class VideoPlan(val title: String, val scenes: List<Scene>) {
  */
 object VideoMaker {
 
+    const val STOPPED = "توقّف الفيديو."
+
     private const val W = 1080
     private const val H = 1920
     private const val FPS = 25
@@ -155,6 +203,9 @@ object VideoMaker {
         val message: String
     )
 
+    /** Stops the render that is running: kills the ffmpeg process and the waits around it. */
+    fun stop() = VideoCancel.stop()
+
     /** Stage text is shown in the chat as the work moves along. */
     fun make(
         context: Context,
@@ -162,6 +213,7 @@ object VideoMaker {
         work: File,
         onStage: (String) -> Unit
     ): Result {
+        VideoCancel.reset()
         if (!Ffmpeg.isInstalled(context)) {
             onStage("كنحمل ffmpeg…")
             val install = Ffmpeg.install(context)
@@ -193,9 +245,17 @@ object VideoMaker {
             if (!spoken) writeSilence(wav, silenceSeconds(scene.narration))
 
             onStage("كنركب المشهد $number من $total…")
+            if (VideoCancel.stopped()) {
+                voice.close()
+                return Result(false, null, null, STOPPED)
+            }
             val sceneFile = File(work, "scene$number.mp4")
             val seconds = wavSeconds(wav).coerceAtLeast(2.0) + 0.5
             val code = renderScene(ff, still, wav, sceneFile, seconds)
+            if (VideoCancel.stopped()) {
+                voice.close()
+                return Result(false, null, null, STOPPED)
+            }
             if (code != 0 || !sceneFile.isFile || sceneFile.length() < 10_000) {
                 voice.close()
                 return Result(false, null, null, "ما قدرناش نركبو المشهد $number.")
@@ -218,6 +278,7 @@ object VideoMaker {
                 "-c", "copy", "-movflags", "+faststart", out.absolutePath
             )
         )
+        if (VideoCancel.stopped()) return Result(false, null, null, STOPPED)
         if (code != 0 || !out.isFile || out.length() < 20_000) {
             return Result(false, null, null, "ما قدرناش نكملو الفيديو.")
         }
@@ -259,6 +320,7 @@ object VideoMaker {
             val process = ProcessBuilder(command)
                 .redirectErrorStream(true)
                 .start()
+            VideoCancel.attach(process)
             val sink = ByteArrayOutputStream()
             process.inputStream.use { input ->
                 val buffer = ByteArray(8192)
@@ -269,7 +331,10 @@ object VideoMaker {
                 }
             }
             process.waitFor()
+            VideoCancel.attach(null)
+            process.exitValue()
         } catch (e: Exception) {
+            VideoCancel.attach(null)
             -1
         }
     }
@@ -302,12 +367,12 @@ object VideoMaker {
                     }
                 } else if (code == 402 || code == 429) {
                     // Free tier: one image per 45 seconds per address. Wait it out.
-                    Thread.sleep(46_000)
+                    if (!VideoCancel.sleep(46_000)) return false
                     continue
                 }
-                Thread.sleep(4_000)
+                if (!VideoCancel.sleep(4_000)) return false
             } catch (e: Exception) {
-                Thread.sleep(3_000)
+                if (!VideoCancel.sleep(3_000)) return false
             }
         }
         return false
@@ -468,7 +533,12 @@ private class Voice(context: Context) {
             val params = android.os.Bundle()
             val code = engine.synthesizeToFile(text, params, file, "nabd-" + System.nanoTime())
             if (code != TextToSpeech.SUCCESS) return false
-            latch.await(90, TimeUnit.SECONDS)
+            var waited = 0
+            while (waited < 90_000 && latch.count > 0) {
+                if (VideoCancel.stopped()) return false
+                latch.await(500, TimeUnit.MILLISECONDS)
+                waited += 500
+            }
         } catch (e: Exception) {
             return false
         }

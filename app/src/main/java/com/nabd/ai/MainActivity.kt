@@ -187,6 +187,7 @@ private fun App(shared: String?, onConsumeShared: () -> Unit) {
     var autoRun by remember { mutableStateOf(prefs.autoRun) }
     var nextId by remember { mutableStateOf(1L) }
 
+    var videoStageId by remember { mutableStateOf<Long?>(null) }
     var toolsReady by remember { mutableStateOf(Tools.isInstalled(context)) }
     var toolsBusy by remember { mutableStateOf(false) }
     var toolsNote by remember { mutableStateOf<String?>(null) }
@@ -252,6 +253,7 @@ private fun App(shared: String?, onConsumeShared: () -> Unit) {
         busy = true
         turns.add(Turn(id = nextId++, kind = Kind.USER, text = clean))
         val stageId = nextId++
+        videoStageId = stageId
         turns.add(Turn(id = stageId, kind = Kind.STAGE, text = "كنوجد الخطة…"))
         fun stage(line: String) {
             val at = turns.indexOfFirst { it.id == stageId }
@@ -269,14 +271,16 @@ private fun App(shared: String?, onConsumeShared: () -> Unit) {
                 }
                 val plan = VideoPlan.parse(raw)
                 if (plan == null) {
+                    videoStageId = null
                     val at = turns.indexOfFirst { it.id == stageId }
                     if (at >= 0) turns.removeAt(at)
-                    turns.add(Turn(id = nextId++, kind = Kind.ERROR, text = "ما فهمتش خطة الفيديو. عاود الطلب بجملة واضحة.", retryPrompt = clean))
+                    turns.add(Turn(id = nextId++, kind = Kind.ERROR, text = "على شنو بغيتي الفيديو بالضبط؟ عطيني الموضوع فجملة وحدة ونبدا.", retryPrompt = clean))
                     notice = null
                     busy = false
                     return@launch
                 }
                 if (!Ffmpeg.supported()) {
+                    videoStageId = null
                     val at = turns.indexOfFirst { it.id == stageId }
                     if (at >= 0) turns.removeAt(at)
                     turns.add(Turn(id = nextId++, kind = Kind.ERROR, text = "الفيديو كيحتاج أندرويد 9 ولا فوق، وهاد الجهاز أقدم من هكاك.", retryPrompt = clean))
@@ -291,6 +295,13 @@ private fun App(shared: String?, onConsumeShared: () -> Unit) {
                 }
                 val at = turns.indexOfFirst { it.id == stageId }
                 if (at >= 0) turns.removeAt(at)
+                videoStageId = null
+                if (!result.ok && result.message == VideoMaker.STOPPED) {
+                    turns.add(Turn(id = nextId++, kind = Kind.MODEL, text = VideoMaker.STOPPED, retryPrompt = clean))
+                    notice = null
+                    busy = false
+                    return@launch
+                }
                 if (result.ok) {
                     turns.add(
                         Turn(
@@ -430,7 +441,10 @@ private fun App(shared: String?, onConsumeShared: () -> Unit) {
                         turns.indexOfLast { it.kind == Kind.MODEL } == index
                     Column(modifier = Modifier.fillMaxWidth().padding(top = gap.dp)) {
                         when (turn.kind) {
-                            Kind.STAGE -> StageRow(text = turn.text)
+                            Kind.STAGE -> StageRow(
+                                text = turn.text,
+                                onCancel = if (turn.id == videoStageId) ({ VideoMaker.stop() }) else null
+                            )
                             Kind.VIDEO -> VideoRow(turn = turn)
                             else -> TurnRow(
                                 turn = turn,
@@ -1342,12 +1356,17 @@ internal fun SettingsBody(
 }
 
 @Composable
-private fun StageRow(text: String) {
+internal fun StageRow(text: String, onCancel: (() -> Unit)?) {
     val p = LocalPalette.current
     Row(verticalAlignment = Alignment.CenterVertically) {
         PulsingDot(color = p.secondary)
         Spacer(modifier = Modifier.width(10.dp))
-        Text(text = text, style = Type.caption, color = p.secondary)
+        Text(text = text, style = Type.caption, color = p.secondary, modifier = Modifier.weight(1f))
+        if (onCancel != null) {
+            TextButton(onClick = onCancel, contentPadding = PaddingValues(horizontal = 6.dp)) {
+                Text("وقّف", style = Type.button, color = p.error)
+            }
+        }
     }
 }
 
@@ -1416,10 +1435,26 @@ private fun shareVideo(context: android.content.Context, uri: String) {
     }
 }
 
-/** He asks for video in his own words; this only decides which path the message takes. */
+/**
+ * True only when the message asks him to make a video. A sentence that merely mentions the
+ * word ("كيفاش كيدير فيديو؟") belongs in the normal chat path, not in a three-minute render.
+ */
 private fun looksLikeVideoAsk(text: String): Boolean {
-    val t = text.lowercase()
-    return t.contains("فيديو") || t.contains("ڤيديو") || t.contains("video") || t.contains("مونتاج")
+    val words = text.lowercase()
+        .replace(Regex("[\\p{Punct}\\u060C\\u061B\\u061F\\u066B\\u066C]"), " ")
+        .split(Regex("\\s+"))
+        .filter { it.isNotBlank() }
+    if (words.isEmpty()) return false
+    val noun = setOf("فيديو", "ڤيديو", "video", "مونتاج", "clip", "ريل", "reel")
+    val ask = setOf(
+        "دير", "ديري", "ديرو", "ديرلي", "صايب", "صايبلي", "صنع", "ولّد", "ولد", "اعمل", "عمل",
+        "سجل", "خرج", "أنشئ", "انشئ", "بغيت", "بغيتي", "ابغي", "أبغي", "عايز", "اريد", "أريد",
+        "عطيني", "عطيوني", "أعطني", "اعطني", "بغينا", "بغيتو",
+        "create", "make", "generate", "render", "produce", "build"
+    )
+    val hasNoun = words.any { word -> noun.any { it == word } }
+    if (!hasNoun) return false
+    return words.any { word -> ask.any { it == word } }
 }
 
 private const val VIDEO_SYSTEM =
