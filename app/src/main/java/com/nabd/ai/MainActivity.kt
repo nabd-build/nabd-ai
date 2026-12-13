@@ -183,10 +183,11 @@ private fun App() {
         val history = buildHistory(turns.dropLast(1))
         val key = prefs.apiKey
         val model = prefs.model
+        val groqModel = prefs.groqModel
         val auto = prefs.autoRun
         scope.launch {
             try {
-                val result = withContext(Dispatchers.IO) { Llm.ask(key, model, history, clean) }
+                val result = withContext(Dispatchers.IO) { Llm.ask(key, model, groqModel, history, clean) }
                 val id = nextId++
                 turns.add(
                     Turn(
@@ -194,7 +195,8 @@ private fun App() {
                         kind = Kind.MODEL,
                         text = "",
                         explain = result.explain,
-                        command = result.command
+                        command = result.command,
+                        provider = result.provider
                     )
                 )
                 busy = false
@@ -433,6 +435,14 @@ private fun TurnRow(
             val output = turn.output
             if (output != null && output.isNotEmpty()) {
                 OutputBlock(turnId = turn.id, output = output, ok = turn.exitCode == 0)
+            }
+            val provider = turn.provider
+            if (provider != null) {
+                Text(
+                    text = "جاوب: " + provider,
+                    style = Type.caption,
+                    color = p.secondary
+                )
             }
         }
     }
@@ -677,8 +687,10 @@ private fun ConfirmDialog(command: String, onConfirm: () -> Unit, onDismiss: () 
 private fun SettingsDialog(prefs: Prefs, onDismiss: () -> Unit, onSaved: () -> Unit) {
     val p = LocalPalette.current
     var key by remember { mutableStateOf(prefs.apiKey) }
-    var model by remember { mutableStateOf(prefs.model) }
+    var geminiModel by remember { mutableStateOf(prefs.model) }
+    var groqModel by remember { mutableStateOf(prefs.groqModel) }
     var auto by remember { mutableStateOf(prefs.autoRun) }
+    val isGroq = key.trim().startsWith("gsk_")
 
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -705,25 +717,31 @@ private fun SettingsDialog(prefs: Prefs, onDismiss: () -> Unit, onSaved: () -> U
                     modifier = Modifier.fillMaxWidth()
                 )
                 Text(
-                    "خليه خاوي وغادي يخدم التطبيق بالسيرفرات المجانية بلا مفتاح. إلا كانو مشغولين، المفتاح هو الحل الأخير.",
+                    "المفتاح اختياري: مفتاح Gemini كيبدا بـ AIza، ومفتاح Groq كيبدا بـ gsk_. إلا خليتيه خاوي كيخدم التطبيق بالسيرفرات المجانية.",
                     style = Type.caption,
                     color = p.secondary
                 )
                 Spacer(modifier = Modifier.height(12.dp))
                 OutlinedTextField(
-                    value = model,
-                    onValueChange = { model = it },
-                    label = { Text("موديل Gemini", style = Type.caption) },
+                    value = if (isGroq) groqModel else geminiModel,
+                    onValueChange = { if (isGroq) groqModel = it else geminiModel = it },
+                    label = { Text(if (isGroq) "موديل Groq" else "موديل Gemini", style = Type.caption) },
                     textStyle = Type.body,
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth()
+                )
+                Text(
+                    if (isGroq) "كتب اسم الموديل اللي عطاك Groq، بحال ما هو." else "الموديل اللي كيتستعمل مع مفتاح Gemini.",
+                    style = Type.caption,
+                    color = p.secondary
                 )
             }
         },
         confirmButton = {
             TextButton(onClick = {
                 prefs.apiKey = key.trim()
-                prefs.model = model.trim()
+                prefs.model = geminiModel.trim()
+                prefs.groqModel = groqModel.trim()
                 prefs.autoRun = auto
                 onSaved()
                 onDismiss()

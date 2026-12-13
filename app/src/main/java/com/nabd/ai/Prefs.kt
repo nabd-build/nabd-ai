@@ -24,6 +24,12 @@ class Prefs(context: Context) {
             sp.edit().putString("gemini_model", value).apply()
         }
 
+    var groqModel: String
+        get() = sp.getString("groq_model", "").orEmpty()
+        set(value) {
+            sp.edit().putString("groq_model", value).apply()
+        }
+
     val usingGemini: Boolean
         get() = apiKey.isNotBlank()
 

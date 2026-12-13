@@ -9,91 +9,126 @@ import java.net.URL
 /**
  * Turns a request into one shell command.
  *
- * Default provider: the keyless OpenAI-compatible endpoint. If the user pasted a
- * Gemini key in settings, Gemini is used instead.
+ * The provider is detected from the key itself: gsk_ is Groq, AIza is Gemini, anything
+ * else (or nothing) uses the keyless chain. Whichever provider answers first wins, and
+ * the keyless endpoints are always the fallback.
  */
 object Llm {
 
     class LlmException(val arabic: String, val rateLimited: Boolean = false) : Exception(arabic)
 
-    data class Result(val explain: String, val command: String?)
+    data class Result(val explain: String, val command: String?, val provider: String)
 
-    /** OpenAI-compatible endpoints tried in order, no key and no account needed. */
-    private val FREE_ENDPOINTS = listOf(
-        "https://oai.endpoints.kepler.ai.cloud.ovh.net/v1/chat/completions" to "Meta-Llama-3_3-70B-Instruct",
-        "https://text.pollinations.ai/openai" to "openai"
-    )
+    private const val TAG = "nabd-llm"
+    private const val GROQ_URL = "https://api.groq.com/openai/v1/chat/completions"
     private const val GEMINI_BASE = "https://generativelanguage.googleapis.com/v1beta/models/"
+
+    private val FREE_ENDPOINTS = listOf(
+        Triple("OVH", "https://oai.endpoints.kepler.ai.cloud.ovh.net/v1/chat/completions", "Meta-Llama-3_3-70B-Instruct"),
+        Triple("Pollinations", "https://text.pollinations.ai/openai", "openai")
+    )
 
     private val SYSTEM = """
         You turn a user request into ONE shell command, or a short bash script, for an Android phone running /system/bin/sh.
         The user writes in Moroccan Darija, Arabic, or English. Understand the intent and produce the command that does the job.
         Answer with a single JSON object and nothing else, no markdown, no code fences:
         {"command": "<the shell command or short script>", "explain": "<one short sentence in Moroccan Darija, in Arabic script, saying what it does>"}
+        If the request is only a greeting or a question that needs no shell command, answer with {"explain": "<your short answer in Moroccan Darija>"} and no command field.
         Keep command runnable by sh -c on Android. Join multi-line scripts with real newlines inside the string.
         explain is always one short sentence in Moroccan Darija using Arabic letters.
     """.trimIndent()
 
-    fun ask(geminiKey: String, model: String, history: List<Pair<String, String>>, prompt: String): Result {
-        val attempts = ArrayList<() -> String>()
-        if (geminiKey.isNotBlank()) {
-            attempts.add { callGemini(geminiKey, model, history, prompt) }
+    private class Attempt(val label: String, val call: () -> String)
+
+    fun ask(
+        key: String,
+        geminiModel: String,
+        groqModel: String,
+        history: List<Pair<String, String>>,
+        prompt: String
+    ): Result {
+        val k = key.trim()
+        val attempts = ArrayList<Attempt>()
+        when {
+            k.startsWith("gsk_") -> {
+                if (groqModel.isNotBlank()) {
+                    attempts.add(Attempt("Groq") { callGroq(k, groqModel.trim(), history, prompt) })
+                } else {
+                    Log.w(TAG, "groq key present but no model id set; skipping to the keyless chain")
+                }
+            }
+            k.startsWith("AIza") -> {
+                attempts.add(Attempt("Gemini") { callGemini(k, geminiModel, history, prompt) })
+            }
+            k.isNotEmpty() -> {
+                Log.w(TAG, "unrecognised key prefix; using the keyless chain")
+            }
         }
         for (endpoint in FREE_ENDPOINTS) {
-            attempts.add { callFree(endpoint.first, endpoint.second, history, prompt) }
+            val url = endpoint.second
+            val model = endpoint.third
+            attempts.add(Attempt(endpoint.first) { callOpenAi(url, model, history, prompt, null) })
         }
 
         var last: LlmException? = null
         for (attempt in attempts) {
             try {
-                return parse(attempt())
+                return parse(attempt.call(), attempt.label)
             } catch (e: LlmException) {
+                Log.w(TAG, attempt.label + " failed")
                 last = e
             } catch (e: Exception) {
+                Log.w(TAG, attempt.label + " threw " + (e.message ?: ""))
                 last = LlmException("وقع مشكل غير متوقع. عاود المحاولة.")
             }
         }
         val failure = last ?: LlmException("ما قدرناش نجيبو جواب. عاود المحاولة.")
-        if (geminiKey.isNotBlank()) {
+        if (k.isNotEmpty()) {
             throw LlmException(
-                "ما قدرناش نجيبو جواب من Gemini ولا من السيرفر المجاني. " + failure.arabic,
+                "ما قدرناش نجيبو جواب من المفتاح ديالك ولا من السيرفرات المجانية. " + failure.arabic,
                 failure.rateLimited
             )
         }
         throw LlmException(
-            "السيرفرات المجانية مشغولة دابا. عاود المحاولة، ولا زيد مفتاح Gemini فالإعدادات كحل أخير.",
+            "السيرفرات المجانية مشغولة دابا. عاود المحاولة، ولا زيد مفتاح Gemini ولا Groq فالإعدادات كحل أخير.",
             rateLimited = true
         )
     }
 
-    // ---------- keyless default provider ----------
+    // ---------- OpenAI-compatible providers ----------
 
-    private fun callFree(url: String, model: String, history: List<Pair<String, String>>, prompt: String): String {
+    private fun callGroq(key: String, model: String, history: List<Pair<String, String>>, prompt: String): String =
+        callOpenAi(GROQ_URL, model, history, prompt, "Bearer " + key)
+
+    private fun callOpenAi(
+        url: String,
+        model: String,
+        history: List<Pair<String, String>>,
+        prompt: String,
+        authorization: String?
+    ): String {
         val messages = JSONArray()
         messages.put(JSONObject().put("role", "system").put("content", SYSTEM))
         for ((role, text) in history) {
-            messages.put(JSONObject().put("role", openAiRole(role)).put("content", text))
+            messages.put(JSONObject().put("role", if (role == "model") "assistant" else "user").put("content", text))
         }
         messages.put(JSONObject().put("role", "user").put("content", prompt))
 
-        val body = JSONObject()
-            .put("model", model)
-            .put("messages", messages)
+        val body = JSONObject().put("model", model).put("messages", messages)
+        val headers = HashMap<String, String>()
+        if (authorization != null) headers["Authorization"] = authorization
 
-        val res = post(url, body, null)
+        val res = post(url, body, headers)
         if (res.first !in 200..299) {
-            Log.w("nabd-llm", "free endpoint HTTP " + res.first)
-            throw if (res.first == 429) {
-                LlmException(
-                    "السيرفر المجاني مشغول دابا (طلبات كثيرة). عاود المحاولة من بعد شوية، ولا زيد مفتاح Gemini فالإعدادات باش تخدم ديما.",
-                    rateLimited = true
-                )
-            } else {
-                LlmException(
-                    "السيرفر المجاني ما جاوبش. عاود المحاولة، ولا زيد مفتاح Gemini فالإعدادات.",
-                    rateLimited = true
-                )
-            }
+            Log.w(TAG, "HTTP " + res.first + " from " + url)
+            throw LlmException(
+                if (res.first == 429) {
+                    "السيرفر مشغول دابا (طلبات كثيرة). عاود المحاولة من بعد شوية."
+                } else {
+                    "السيرفر ما جاوبش مزيان. عاود المحاولة."
+                },
+                rateLimited = true
+            )
         }
         val root = try {
             JSONObject(res.second)
@@ -114,9 +149,7 @@ object Llm {
         return content
     }
 
-    private fun openAiRole(role: String): String = if (role == "model") "assistant" else "user"
-
-    // ---------- optional Gemini provider ----------
+    // ---------- Gemini ----------
 
     private fun callGemini(key: String, model: String, history: List<Pair<String, String>>, prompt: String): String {
         val contents = JSONArray()
@@ -139,9 +172,11 @@ object Llm {
             .put("generationConfig", JSONObject().put("temperature", 0.2).put("responseMimeType", "application/json"))
 
         val name = model.ifBlank { Prefs.DEFAULT_MODEL }
-        val res = post(GEMINI_BASE + name + ":generateContent", body, key)
+        val headers = HashMap<String, String>()
+        headers["x-goog-api-key"] = key
+        val res = post(GEMINI_BASE + name + ":generateContent", body, headers)
         if (res.first !in 200..299) {
-            Log.w("nabd-llm", "gemini HTTP " + res.first)
+            Log.w(TAG, "gemini HTTP " + res.first)
             val msg = when (res.first) {
                 400 -> "الطلب ما تقبلش. يمكن المفتاح خاطي ولا اسم الموديل ماشي صحيح."
                 401, 403 -> "مفتاح Gemini ما مقبولش. تحقق منو فالإعدادات."
@@ -159,7 +194,7 @@ object Llm {
         }
         val candidates = root.optJSONArray("candidates")
         if (candidates == null || candidates.length() == 0) {
-            throw LlmException("Gemini ما رجعش جواب. يمكن المحتوى تمنع. عاود صياغة الطلب.")
+            throw LlmException("Gemini ما رجعش جواب. عاود المحاولة.")
         }
         val parts = candidates.getJSONObject(0).optJSONObject("content")?.optJSONArray("parts")
         val sb = StringBuilder()
@@ -175,7 +210,7 @@ object Llm {
 
     // ---------- shared ----------
 
-    private fun post(urlStr: String, body: JSONObject, geminiKey: String?): Pair<Int, String> {
+    private fun post(urlStr: String, body: JSONObject, headers: Map<String, String>): Pair<Int, String> {
         val conn = URL(urlStr).openConnection() as HttpURLConnection
         return try {
             conn.requestMethod = "POST"
@@ -184,20 +219,20 @@ object Llm {
             conn.doOutput = true
             conn.setRequestProperty("Content-Type", "application/json; charset=utf-8")
             conn.setRequestProperty("Accept", "application/json")
-            if (geminiKey != null) conn.setRequestProperty("x-goog-api-key", geminiKey)
+            for ((name, value) in headers) conn.setRequestProperty(name, value)
             conn.outputStream.use { it.write(body.toString().toByteArray(Charsets.UTF_8)) }
             val code = conn.responseCode
             val stream = if (code in 200..299) conn.inputStream else conn.errorStream
             val text = stream?.bufferedReader()?.use { it.readText() }.orEmpty()
             code to text
         } catch (e: Exception) {
-            throw LlmException("تعذر الاتصال بالسيرفر. تحقق من الإنترنت وعاود المحاولة.", rateLimited = true)
+            throw LlmException("ما قدرناش نتصلو بالسيرفر. تحقق من الإنترنت وعاود المحاولة.", rateLimited = true)
         } finally {
             conn.disconnect()
         }
     }
 
-    private fun parse(raw: String): Result {
+    private fun parse(raw: String, provider: String): Result {
         var text = raw.trim()
         if (text.startsWith("```")) {
             text = text.removePrefix("```json").removePrefix("```").trim()
@@ -211,13 +246,13 @@ object Llm {
         val obj = try {
             JSONObject(text)
         } catch (e: Exception) {
-            throw LlmException("الموديل رجع شي حاجة ما كانتش JSON. عاود المحاولة.")
+            throw LlmException("الموديل رجع شي حاجة ما كانتش مفهومة. عاود المحاولة.")
         }
         val command = obj.optString("command", "").trim().ifEmpty { null }
         val explain = obj.optString("explain", "").trim()
         if (command == null && explain.isEmpty()) {
             throw LlmException("الموديل ما رجعش جواب مفهوم. عاود المحاولة.")
         }
-        return Result(explain, command)
+        return Result(explain, command, provider)
     }
 }
